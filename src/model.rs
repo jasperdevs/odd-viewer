@@ -182,7 +182,11 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
             }
             "mtllib" => {
                 let mut name = String::new();
-                for l in std::fs::read(beside(folder, rest.trim())?).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default().lines() {
+                for l in std::fs::read(beside(folder, rest.trim())?)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_default()
+                    .lines()
+                {
                     let (what, rest) = l.trim().split_once(char::is_whitespace).unwrap_or(("", ""));
                     match what {
                         "newmtl" => {
@@ -195,7 +199,9 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
                             }
                         }
                         "map_Kd" => {
-                            let p = beside(folder, rest.trim()).and_then(|p| std::fs::read(p).ok()).and_then(decode::memory);
+                            let p = beside(folder, rest.trim())
+                                .and_then(|p| std::fs::read(p).ok())
+                                .and_then(decode::memory);
                             if let (Some(p), Some(l)) = (p, looks.get_mut(&name)) {
                                 m.pictures.push(p);
                                 *l = ([1.0; 4], Some(m.pictures.len() - 1));
@@ -219,7 +225,12 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
                     let t = index(p.next(), uv.len()).map_or([0.0; 2], |i| uv[i]);
                     let n = index(p.next(), normal.len()).map(|i| normal[i]);
                     smooth &= n.is_some();
-                    face.push(Corner { at: at[i], normal: n.unwrap_or_default(), uv: t, color: tint[i].unwrap_or(now.0) });
+                    face.push(Corner {
+                        at: at[i],
+                        normal: n.unwrap_or_default(),
+                        uv: t,
+                        color: tint[i].unwrap_or(now.0),
+                    });
                 }
                 for k in 2..face.len() {
                     let mut t = [face[0], face[k - 1], face[k]];
@@ -236,7 +247,11 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
     m.end_part(now.1);
     if m.corners.is_empty() && !at.is_empty() {
         m.points = true;
-        m.corners = at.iter().zip(&tint).map(|(p, t)| Corner { at: *p, color: t.unwrap_or(GREY), ..Default::default() }).collect();
+        m.corners = at
+            .iter()
+            .zip(&tint)
+            .map(|(p, t)| Corner { at: *p, color: t.unwrap_or(GREY), ..Default::default() })
+            .collect();
     }
     Some(m)
 }
@@ -262,7 +277,9 @@ fn ply(d: &[u8]) -> Option<Model> {
         match w.as_slice() {
             ["format", f, ..] => format = f,
             ["element", n, many] => parts.push((n.to_string(), many.parse().ok()?, vec![])),
-            ["property", "list", c, k, n] => parts.last_mut()?.2.push((n.to_string(), k.to_string(), Some(c.to_string()))),
+            ["property", "list", c, k, n] => {
+                parts.last_mut()?.2.push((n.to_string(), k.to_string(), Some(c.to_string())))
+            }
             ["property", k, n] => parts.last_mut()?.2.push((n.to_string(), k.to_string(), None)),
             _ => {}
         }
@@ -323,7 +340,8 @@ fn ply(d: &[u8]) -> Option<Model> {
                     continue;
                 }
                 let v = take(kind)?;
-                let tint = if matches!(kind.as_str(), "float" | "float32" | "double") { v as f32 } else { v as f32 / 255.0 };
+                let tint =
+                    if matches!(kind.as_str(), "float" | "float32" | "double") { v as f32 } else { v as f32 / 255.0 };
                 match n.as_str() {
                     "x" => c.at[0] = v as f32,
                     "y" => c.at[1] = v as f32,
@@ -362,7 +380,13 @@ fn ply(d: &[u8]) -> Option<Model> {
 
 fn threemf(d: &[u8]) -> Option<Model> {
     let z = web::open(d)?;
-    let names: Vec<String> = z.borrow().file_names().flatten().map(|n| n.to_string()).filter(|n| n.to_lowercase().ends_with(".model")).collect();
+    let names: Vec<String> = z
+        .borrow()
+        .file_names()
+        .flatten()
+        .map(|n| n.to_string())
+        .filter(|n| n.to_lowercase().ends_with(".model"))
+        .collect();
     let name = names.iter().find(|n| !n.contains("/Objects/"))?.clone();
     let mut roots = vec![];
     let main = xml::read(&web::text(&z, &name)?, false);
@@ -374,7 +398,14 @@ fn threemf(d: &[u8]) -> Option<Model> {
     let mut items = vec![];
     roots[0].1.all("item", &mut items);
     for i in items {
-        add_3mf(&roots, i.attr("path").or(i.attr("p:path")).unwrap_or(""), i.attr("objectid")?, &place(i.attr("transform")), &mut m, 0);
+        add_3mf(
+            &roots,
+            i.attr("path").or(i.attr("p:path")).unwrap_or(""),
+            i.attr("objectid")?,
+            &place(i.attr("transform")),
+            &mut m,
+            0,
+        );
     }
     Some(m)
 }
@@ -414,7 +445,14 @@ fn add_3mf(roots: &[(String, xml::Node)], file: &str, id: &str, by: &M, m: &mut 
     }
     for c in o.kid("components").into_iter().flat_map(|c| &c.kids).filter(|c| c.name == "component") {
         let to = times(by, &place(c.attr("transform")));
-        add_3mf(roots, c.attr("path").or(c.attr("p:path")).unwrap_or(file), c.attr("objectid").unwrap_or(""), &to, m, deep + 1);
+        add_3mf(
+            roots,
+            c.attr("path").or(c.attr("p:path")).unwrap_or(file),
+            c.attr("objectid").unwrap_or(""),
+            &to,
+            m,
+            deep + 1,
+        );
     }
 }
 
@@ -434,13 +472,18 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
         }
     };
     let list = |v: &Value, n: &str| v[n].as_array().cloned().unwrap_or_default();
-    let buffers: Vec<Vec<u8>> =
-        list(&json, "buffers").iter().map(|b| b["uri"].as_str().map_or_else(|| Some(own.to_vec()), load).unwrap_or_default()).collect();
+    let buffers: Vec<Vec<u8>> = list(&json, "buffers")
+        .iter()
+        .map(|b| b["uri"].as_str().map_or_else(|| Some(own.to_vec()), load).unwrap_or_default())
+        .collect();
     let size = |v: &Value, n: &str| v[n].as_u64().unwrap_or(0) as usize;
     let view = |i: usize| -> Option<(&[u8], usize)> {
         let v = json["bufferViews"].get(i)?;
         let from = size(v, "byteOffset");
-        Some((buffers.get(size(v, "buffer"))?.get(from..from.checked_add(size(v, "byteLength"))?)?, size(v, "byteStride")))
+        Some((
+            buffers.get(size(v, "buffer"))?.get(from..from.checked_add(size(v, "byteLength"))?)?,
+            size(v, "byteStride"),
+        ))
     };
     // A list of numbers in the file, whatever they are stored as.
     let numbers = |i: &Value| -> Option<(Vec<f32>, usize)> {
@@ -484,10 +527,12 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
     };
     let mut m = Model { up: 1, ..Default::default() };
     let mut pictures: HashMap<usize, Option<usize>> = HashMap::new();
-    let floats = |v: &Value| v.as_array().map(|a| a.iter().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect::<Vec<_>>());
+    let floats =
+        |v: &Value| v.as_array().map(|a| a.iter().map(|n| n.as_f64().unwrap_or(0.0) as f32).collect::<Vec<_>>());
     let mut to_do: Vec<(usize, M, u8)> = vec![];
     let scene = json["scenes"].get(size(&json, "scene"));
-    let roots = scene.map(|s| list(s, "nodes")).unwrap_or_else(|| (0..list(&json, "nodes").len()).map(|i| i.into()).collect());
+    let roots =
+        scene.map(|s| list(s, "nodes")).unwrap_or_else(|| (0..list(&json, "nodes").len()).map(|i| i.into()).collect());
     to_do.extend(roots.iter().filter_map(|n| Some((n.as_u64()? as usize, ONE, 0))));
     while let Some((n, by, deep)) = to_do.pop() {
         let Some(node) = json["nodes"].get(n) else { continue };
@@ -520,8 +565,12 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
             let normal = numbers(&with["NORMAL"]).filter(|n| n.0.len() == at.len());
             let uv = numbers(&with["TEXCOORD_0"]).filter(|n| n.1 == 2);
             let tint = numbers(&with["COLOR_0"]);
-            let look = p["material"].as_u64().and_then(|i| json["materials"].get(i as usize)).map(|m| &m["pbrMetallicRoughness"]);
-            let base = look.and_then(|l| floats(&l["baseColorFactor"])).filter(|c| c.len() == 4).unwrap_or(vec![1.0; 4]);
+            let look = p["material"]
+                .as_u64()
+                .and_then(|i| json["materials"].get(i as usize))
+                .map(|m| &m["pbrMetallicRoughness"]);
+            let base =
+                look.and_then(|l| floats(&l["baseColorFactor"])).filter(|c| c.len() == 4).unwrap_or(vec![1.0; 4]);
             let picture = look.and_then(|l| l["baseColorTexture"]["index"].as_u64()).and_then(|t| {
                 let i = json["textures"].get(t as usize)?["source"].as_u64()? as usize;
                 *pictures.entry(i).or_insert_with(|| {

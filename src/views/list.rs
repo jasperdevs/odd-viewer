@@ -102,7 +102,8 @@ impl ListView {
     }
 
     fn sort(&mut self) {
-        self.lines.sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| files::natural(a.name.as_ref(), b.name.as_ref())));
+        self.lines
+            .sort_by(|a, b| b.folder.cmp(&a.folder).then_with(|| files::natural(a.name.as_ref(), b.name.as_ref())));
     }
 
     /// The lines of the folder we are in. Not every archive names its folders, so they are taken from the files.
@@ -121,7 +122,11 @@ impl ListView {
             lines.push(Line {
                 name: name.into(),
                 icon: icon(name, folder),
-                size: if folder || (e.size == 0 && e.changed.is_empty()) { String::new() } else { files::size_words(e.size) },
+                size: if folder || (e.size == 0 && e.changed.is_empty()) {
+                    String::new()
+                } else {
+                    files::size_words(e.size)
+                },
                 changed: if deeper { String::new() } else { e.changed.clone() },
                 folder,
                 full: format!("{before}{name}"),
@@ -145,7 +150,8 @@ impl ListView {
             let (path, name) = (self.path.clone(), l.full.clone());
             self.busy = Some(l.name.clone());
             std::thread::spawn(move || {
-                let r = std::panic::catch_unwind(|| archive::take(&path, &[name])).unwrap_or(Err("It is damaged.".into()));
+                let r =
+                    std::panic::catch_unwind(|| archive::take(&path, &[name])).unwrap_or(Err("It is damaged.".into()));
                 crate::app::post(move |a| {
                     if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<ListView>())
                         && v.path == path
@@ -221,7 +227,14 @@ impl View for ListView {
                     }
                     st.pen.p.icon(st.pen.g, icons::RIGHT, 10.0, rect(px + pw, top, 16.0, 32.0), t.muted);
                 }
-                st.pen.p.text(st.pen.g, n, font, r.inset2(8.0, 0.0), Align::Left, if i == last { t.text } else { t.quiet });
+                st.pen.p.text(
+                    st.pen.g,
+                    n,
+                    font,
+                    r.inset2(8.0, 0.0),
+                    Align::Left,
+                    if i == last { t.text } else { t.quiet },
+                );
                 px += pw + 16.0;
             }
             if let Some(to) = go {
@@ -257,18 +270,36 @@ impl View for ListView {
             let l = &self.lines[i];
             let r = rect(x, y, w, ROW);
             let key = id(("line", i));
-            st.pen.ui.add(key, r.overlap(&page), Role::Row, &format!("{}, {}", l.name, if l.folder { "folder" } else { &l.size }));
+            st.pen.ui.add(
+                key,
+                r.overlap(&page),
+                Role::Row,
+                &format!("{}, {}", l.name, if l.folder { "folder" } else { &l.size }),
+            );
             let on = self.chosen == Some(i);
             if on {
                 st.pen.p.round(r, 4.0, t.selected);
             } else if st.pen.ui.hot == key {
                 st.pen.p.round(r, 4.0, t.hover);
             }
-            st.pen.p.icon(st.pen.g, l.icon, 16.0, rect(x + 8.0, y, 24.0, ROW), if l.folder { t.accent } else { t.quiet });
+            st.pen.p.icon(
+                st.pen.g,
+                l.icon,
+                16.0,
+                rect(x + 8.0, y, 24.0, ROW),
+                if l.folder { t.accent } else { t.quiet },
+            );
             let room = w - 44.0 - 90.0 - when;
             st.pen.p.text(st.pen.g, &l.name, TEXT, rect(x + 44.0, y, room, ROW), Align::Left, t.text);
             if when > 0.0 {
-                st.pen.p.text(st.pen.g, &l.changed, SMALL, rect(x + w - 90.0 - when, y, when, ROW), Align::Left, t.quiet);
+                st.pen.p.text(
+                    st.pen.g,
+                    &l.changed,
+                    SMALL,
+                    rect(x + w - 90.0 - when, y, when, ROW),
+                    Align::Left,
+                    t.quiet,
+                );
             }
             st.pen.p.text(st.pen.g, &l.size, SMALL, rect(x + w - 90.0, y, 78.0, ROW), Align::Right, t.quiet);
             st.pen.ring(key, r, 4.0);
@@ -346,7 +377,9 @@ impl View for ListView {
         let from = self.chosen.unwrap_or(0);
         let from = if self.typed.0.chars().count() == 1 { from + 1 } else { from };
         let n = self.lines.len();
-        if let Some(i) = (0..n).map(|i| (from + i) % n).find(|i| self.lines[*i].name.to_lowercase().starts_with(&self.typed.0)) {
+        if let Some(i) =
+            (0..n).map(|i| (from + i) % n).find(|i| self.lines[*i].name.to_lowercase().starts_with(&self.typed.0))
+        {
             self.chosen = Some(i);
             self.bring_in();
         }

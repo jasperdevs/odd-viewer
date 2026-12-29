@@ -79,7 +79,11 @@ fn stripes(places: &[Place]) -> Vec<Place> {
     let mut out: Vec<Place> = vec![];
     for p in places.iter().filter(|p| p.w > 0.0 && p.h > 0.0) {
         match out.last_mut() {
-            Some(l) if (l.y + l.h / 2.0 - p.y - p.h / 2.0).abs() < l.h.max(p.h) * 0.4 && p.x >= l.x - 1.0 && p.x < l.x + l.w + p.h * 2.0 => {
+            Some(l)
+                if (l.y + l.h / 2.0 - p.y - p.h / 2.0).abs() < l.h.max(p.h) * 0.4
+                    && p.x >= l.x - 1.0
+                    && p.x < l.x + l.w + p.h * 2.0 =>
+            {
                 let (r, b) = ((l.x + l.w).max(p.x + p.w), (l.y + l.h).max(p.y + p.h));
                 l.y = l.y.min(p.y);
                 (l.w, l.h) = (r - l.x, b - l.y);
@@ -320,7 +324,8 @@ impl PdfView {
         for (t, p) in tiles {
             let props = pixel_props(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
             let size = D2D_SIZE_U { width: p.w, height: p.h };
-            if let Ok(b) = unsafe { st.pen.p.dc.CreateBitmap(size, Some(p.data.as_ptr() as *const _), p.w * 4, &props) } {
+            if let Ok(b) = unsafe { st.pen.p.dc.CreateBitmap(size, Some(p.data.as_ptr() as *const _), p.w * 4, &props) }
+            {
                 self.tiles.insert(t, (b, self.count));
             }
         }
@@ -361,7 +366,14 @@ impl PdfView {
                     *n = self.count;
                     if !near && !direct {
                         unsafe {
-                            st.pen.p.dc.DrawBitmap(&*b, Some(&on.d2d()), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                            st.pen.p.dc.DrawBitmap(
+                                &*b,
+                                Some(&on.d2d()),
+                                1.0,
+                                D2D1_INTERPOLATION_MODE_LINEAR,
+                                None,
+                                None,
+                            );
                         }
                     }
                 }
@@ -380,7 +392,11 @@ impl PdfView {
                     let t = Tile { x, y, ..page };
                     used.insert(t);
                     let Some((b, n)) = self.tiles.get_mut(&t) else {
-                        if near { later.push(t) } else { want.push(t) }
+                        if near {
+                            later.push(t)
+                        } else {
+                            want.push(t)
+                        }
                         continue;
                     };
                     *n = self.count;
@@ -392,7 +408,14 @@ impl PdfView {
                         th as f32 / scale,
                     );
                     unsafe {
-                        st.pen.p.dc.DrawBitmap(&*b, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                        st.pen.p.dc.DrawBitmap(
+                            &*b,
+                            Some(&r.d2d()),
+                            1.0,
+                            D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                            None,
+                            None,
+                        );
                     }
                 }
             }
@@ -550,7 +573,8 @@ impl View for PdfView {
 
     fn bar(&mut self, st: &mut Stage) {
         let more = tool(icons::MORE, "More", Cmd::More(Rect::default()));
-        let steps = [tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)), tool(icons::RIGHT, "Next (Right)", Cmd::Step(1))];
+        let steps =
+            [tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)), tool(icons::RIGHT, "Next (Right)", Cmd::Step(1))];
         let mut tools: Vec<Tool> = steps.into_iter().collect();
         let Some(pdf) = &self.pdf else {
             tools.push(more);
@@ -580,7 +604,13 @@ impl View for PdfView {
         let text = format!("{}%", (self.zoom * 100.0).round());
         tools.push(Tool::Words { text, width: 48.0, name: "Size", cmd: Cmd::Menu(sizes.to_vec(), Rect::default()) });
         tools.push(tool(icons::PLUS, "Larger (Ctrl++)", Cmd::Zoom(1.25)));
-        tools.push(Tool::Button { icon: icons::FIT, name: "Whole page (Ctrl+0)", on: self.fit == Fit::Page, enabled: true, cmd: Cmd::Fit });
+        tools.push(Tool::Button {
+            icon: icons::FIT,
+            name: "Whole page (Ctrl+0)",
+            on: self.fit == Fit::Page,
+            enabled: true,
+            cmd: Cmd::Fit,
+        });
         tools.push(more);
         st.tools(tools);
     }
@@ -666,11 +696,8 @@ impl View for PdfView {
             0x20 => self.rest += if m.shift { -page } else { page },
             0x21 | 0x22 if !self.tops.is_empty() => {
                 let i = self.anchor(self.y + GAP + 1.0).0;
-                let to = if key == 0x21 {
-                    if self.y > self.tops[i] + 4.0 { i } else { i.saturating_sub(1) }
-                } else {
-                    i + 1
-                };
+                let to =
+                    if key == 0x21 { if self.y > self.tops[i] + 4.0 { i } else { i.saturating_sub(1) } } else { i + 1 };
                 self.go(to, 0.0);
             }
             0x24 => (self.y, self.rest) = (0.0, 0.0),

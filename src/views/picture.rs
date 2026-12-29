@@ -327,7 +327,14 @@ impl PictureView {
                     checkers(st, whole.overlap(&area), x, y, st.scale);
                 }
                 unsafe {
-                    st.pen.p.dc.DrawBitmap(b, Some(&to.d2d()), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None)
+                    st.pen.p.dc.DrawBitmap(
+                        b,
+                        Some(&to.d2d()),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                        None,
+                        None,
+                    )
                 };
                 st.pen.p.unclip();
                 return;
@@ -463,8 +470,7 @@ impl View for PictureView {
             tool(icons::ROTATE, "Turn (R)", Cmd::Turn(1)),
         ];
         if self.picture.moving.is_some() {
-            let (i, n) =
-                if self.paused { (icons::PLAY, "Play (Space)") } else { (icons::PAUSE, "Pause (Space)") };
+            let (i, n) = if self.paused { (icons::PLAY, "Play (Space)") } else { (icons::PAUSE, "Pause (Space)") };
             tools.push(tool(i, n, Cmd::Play));
         }
         tools.extend([
@@ -540,7 +546,8 @@ impl View for PictureView {
             Cmd::Fit => {
                 // Pressed twice, it goes to the real size and back.
                 self.mode = Mode::Fit;
-                self.anchor = Some((mx, my, (mx - self.place.x) / self.place.zoom, (my - self.place.y) / self.place.zoom));
+                self.anchor =
+                    Some((mx, my, (mx - self.place.x) / self.place.zoom, (my - self.place.y) / self.place.zoom));
             }
             Cmd::Turn(n) => {
                 self.turn = self.turn.right(*n);
@@ -555,7 +562,11 @@ impl View for PictureView {
                     std::thread::spawn(move || {
                         let ok = save(&p, &to);
                         crate::app::post(move |a| {
-                            a.say(if ok { "Copy saved" } else { "The copy could not be saved there. The picture is as it was." })
+                            a.say(if ok {
+                                "Copy saved"
+                            } else {
+                                "The copy could not be saved there. The picture is as it was."
+                            })
                         });
                     });
                 }

@@ -127,28 +127,21 @@ fn has_family(all: &IDWriteFontCollection1, name: &str) -> bool {
     unsafe { all.FindFamilyName(&HSTRING::from(name), &mut index, &mut found).is_ok() && found.as_bool() }
 }
 
-impl Gfx {
-    pub fn new() -> Result<Gfx> {
+struct Letters {
+    write: IDWriteFactory5,
+    dots: IDWriteInlineObject,
+    text_family: HSTRING,
+    mono_family: HSTRING,
+    icon_family: HSTRING,
+}
+
+/// The parts for letters may be made on one thread and used on another.
+pub struct Over<T>(pub T);
+unsafe impl<T> Send for Over<T> {}
+
+impl Letters {
+    fn new() -> Result<Letters> {
         unsafe {
-            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-            let mut d3d = None;
-            let make = |kind, d3d: &mut Option<ID3D11Device>| {
-                D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(d3d), None, None)
-            };
-            // Without a graphics card, or with a broken driver, the processor draws.
-            if make(D3D_DRIVER_TYPE_HARDWARE, &mut d3d).is_err() {
-                make(D3D_DRIVER_TYPE_WARP, &mut d3d)?;
-            }
-            let d3d = d3d.unwrap();
-            if let Ok(threads) = d3d.cast::<ID3D11Multithread>() {
-                let _ = threads.SetMultithreadProtected(true);
-            }
-            let dxgi: IDXGIDevice1 = d3d.cast()?;
-            let options =
-                D2D1_FACTORY_OPTIONS { debugLevel: D2D1_DEBUG_LEVEL_NONE };
-            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&options))?;
-            let d2d = factory.CreateDevice(&dxgi)?;
-            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let write: IDWriteFactory5 = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let mut all = None;
             write.GetSystemFontCollection(false, &mut all, false)?;
@@ -169,20 +162,58 @@ impl Gfx {
                 w!("en-us"),
             )?;
             let dots = write.CreateEllipsisTrimmingSign(&format)?;
+            Ok(Letters { write, dots, text_family, mono_family, icon_family })
+        }
+    }
+}
+
+impl Gfx {
+    /// The graphics card needs most of the time of a start, so it begins before all else.
+    pub fn begin() -> std::thread::JoinHandle<Result<Over<Gfx>>> {
+        std::thread::spawn(|| Gfx::new().map(Over))
+    }
+
+    pub fn new() -> Result<Gfx> {
+        let started = std::time::Instant::now();
+        unsafe {
+            // Letters have nothing to do with the graphics card, so both start at once.
+            let letters = std::thread::spawn(|| Letters::new().map(Over));
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let mut d3d = None;
+            let make = |kind, d3d: &mut Option<ID3D11Device>| {
+                D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(d3d), None, None)
+            };
+            // Without a graphics card, or with a broken driver, the processor draws.
+            if make(D3D_DRIVER_TYPE_HARDWARE, &mut d3d).is_err() {
+                make(D3D_DRIVER_TYPE_WARP, &mut d3d)?;
+            }
+            let d3d = d3d.unwrap();
+            crate::testing::step("(card)", started);
+            if let Ok(threads) = d3d.cast::<ID3D11Multithread>() {
+                let _ = threads.SetMultithreadProtected(true);
+            }
+            let dxgi: IDXGIDevice1 = d3d.cast()?;
+            let options = D2D1_FACTORY_OPTIONS { debugLevel: D2D1_DEBUG_LEVEL_NONE };
+            let factory: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, Some(&options))?;
+            let d2d = factory.CreateDevice(&dxgi)?;
+            let comp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            crate::testing::step("(drawing)", started);
+            let Over(l) = letters.join().map_err(|_| Error::from(E_FAIL))??;
+            crate::testing::step("(letters)", started);
             Ok(Gfx {
                 d3d,
                 dxgi,
                 factory,
                 d2d,
                 comp,
-                write,
+                write: l.write,
                 formats: Default::default(),
                 layouts: Default::default(),
                 turn: Cell::new(0),
-                dots,
-                mono_family,
-                icon_family,
-                text_family,
+                dots: l.dots,
+                mono_family: l.mono_family,
+                icon_family: l.icon_family,
+                text_family: l.text_family,
             })
         }
     }
@@ -199,8 +230,11 @@ impl Gfx {
         };
         // Titles have their own cut in Windows 11.
         let display = HSTRING::from("Segoe UI Variable Display");
-        let family =
-            if font.kind == FontKind::Text && font.size >= 20.0 && family.to_string().contains("Variable") { &display } else { family };
+        let family = if font.kind == FontKind::Text && font.size >= 20.0 && family.to_string().contains("Variable") {
+            &display
+        } else {
+            family
+        };
         let f = unsafe {
             let f = self
                 .write

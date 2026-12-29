@@ -214,12 +214,57 @@ pub fn unescape(s: &str) -> String {
 }
 
 const NAMES: &[(&str, char)] = &[
-    ("amp", '&'), ("lt", '<'), ("gt", '>'), ("quot", '"'), ("apos", '\''), ("nbsp", '\u{a0}'), ("copy", '©'), ("reg", '®'), ("trade", '™'),
-    ("mdash", '—'), ("ndash", '–'), ("hellip", '…'), ("lsquo", '‘'), ("rsquo", '’'), ("ldquo", '“'), ("rdquo", '”'), ("laquo", '«'),
-    ("raquo", '»'), ("bull", '•'), ("middot", '·'), ("deg", '°'), ("times", '×'), ("euro", '€'), ("pound", '£'), ("sect", '§'), ("para", '¶'),
-    ("auml", 'ä'), ("ouml", 'ö'), ("uuml", 'ü'), ("Auml", 'Ä'), ("Ouml", 'Ö'), ("Uuml", 'Ü'), ("szlig", 'ß'), ("eacute", 'é'), ("egrave", 'è'),
-    ("ecirc", 'ê'), ("agrave", 'à'), ("aacute", 'á'), ("acirc", 'â'), ("ccedil", 'ç'), ("iacute", 'í'), ("oacute", 'ó'), ("uacute", 'ú'),
-    ("ntilde", 'ñ'), ("larr", '←'), ("rarr", '→'), ("uarr", '↑'), ("darr", '↓'), ("shy", '\u{ad}'), ("zwnj", '\u{200c}'), ("frac12", '½'),
+    ("amp", '&'),
+    ("lt", '<'),
+    ("gt", '>'),
+    ("quot", '"'),
+    ("apos", '\''),
+    ("nbsp", '\u{a0}'),
+    ("copy", '©'),
+    ("reg", '®'),
+    ("trade", '™'),
+    ("mdash", '—'),
+    ("ndash", '–'),
+    ("hellip", '…'),
+    ("lsquo", '‘'),
+    ("rsquo", '’'),
+    ("ldquo", '“'),
+    ("rdquo", '”'),
+    ("laquo", '«'),
+    ("raquo", '»'),
+    ("bull", '•'),
+    ("middot", '·'),
+    ("deg", '°'),
+    ("times", '×'),
+    ("euro", '€'),
+    ("pound", '£'),
+    ("sect", '§'),
+    ("para", '¶'),
+    ("auml", 'ä'),
+    ("ouml", 'ö'),
+    ("uuml", 'ü'),
+    ("Auml", 'Ä'),
+    ("Ouml", 'Ö'),
+    ("Uuml", 'Ü'),
+    ("szlig", 'ß'),
+    ("eacute", 'é'),
+    ("egrave", 'è'),
+    ("ecirc", 'ê'),
+    ("agrave", 'à'),
+    ("aacute", 'á'),
+    ("acirc", 'â'),
+    ("ccedil", 'ç'),
+    ("iacute", 'í'),
+    ("oacute", 'ó'),
+    ("uacute", 'ú'),
+    ("ntilde", 'ñ'),
+    ("larr", '←'),
+    ("rarr", '→'),
+    ("uarr", '↑'),
+    ("darr", '↓'),
+    ("shy", '\u{ad}'),
+    ("zwnj", '\u{200c}'),
+    ("frac12", '½'),
 ];
 
 #[cfg(test)]
@@ -244,7 +289,23 @@ mod tests {
 
     #[test]
     fn never_stops() {
-        for s in ["<", "<a", "<a b", "<a b=", "<a b='", "</", "<!--", "<![CDATA[", "&", "&#;", "&#xffffffff;", "<a =>", "é<é>", "<a/", "<script>x"] {
+        for s in [
+            "<",
+            "<a",
+            "<a b",
+            "<a b=",
+            "<a b='",
+            "</",
+            "<!--",
+            "<![CDATA[",
+            "&",
+            "&#;",
+            "&#xffffffff;",
+            "<a =>",
+            "é<é>",
+            "<a/",
+            "<script>x",
+        ] {
             read(s, true);
             read(s, false);
         }

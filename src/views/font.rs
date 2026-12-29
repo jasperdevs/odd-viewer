@@ -159,7 +159,15 @@ impl FontView {
             .or_insert_with(|| unsafe {
                 let wide: Vec<u16> = text.encode_utf16().collect();
                 g.write
-                    .CreateTextFormat(&HSTRING::from(&f.family), &f.collection, f.weight, f.style, f.stretch, size, w!("en-us"))
+                    .CreateTextFormat(
+                        &HSTRING::from(&f.family),
+                        &f.collection,
+                        f.weight,
+                        f.style,
+                        f.stretch,
+                        size,
+                        w!("en-us"),
+                    )
                     .and_then(|t| g.write.CreateTextLayout(&wide, &t, width, 1.0e5))
                     .unwrap_or_else(|_| g.fresh_layout(text, Font { size, ..TEXT }, width, true))
             })
@@ -248,7 +256,13 @@ impl View for FontView {
                 let key = id(("letter", c));
                 st.pen.ui.add(key, r.overlap(&a), Role::Button, &format!("{c}, U+{:04X}", c as u32));
                 let hot = st.pen.ui.hot == key;
-                let ground = if self.chosen == Some(c) { t.selected } else if hot { t.hover } else { t.card };
+                let ground = if self.chosen == Some(c) {
+                    t.selected
+                } else if hot {
+                    t.hover
+                } else {
+                    t.card
+                };
                 st.pen.p.round(r, 4.0, ground);
                 self.glyph(st, c, 26.0, r);
                 st.pen.ring(key, r, 4.0);
@@ -285,7 +299,11 @@ impl View for FontView {
             Tool::Line,
         ];
         if self.faces.len() > 1 {
-            let items = self.faces.iter().enumerate().map(|(i, f)| Item { on: i == self.now, ..item(' ', &f.name, "", Cmd::Sheet(i)) });
+            let items = self
+                .faces
+                .iter()
+                .enumerate()
+                .map(|(i, f)| Item { on: i == self.now, ..item(' ', &f.name, "", Cmd::Sheet(i)) });
             let text = self.faces[self.now].name.clone();
             let width = (st.pen.g.width(&text, SMALL) + 24.0).min(220.0);
             tools.push(Tool::Words { text, width, name: "Style", cmd: Cmd::Menu(items.collect(), Rect::default()) });

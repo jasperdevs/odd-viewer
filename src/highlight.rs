@@ -61,7 +61,13 @@ const DATA: &str = "true false null yes no on off True False None nil";
 const MATH: &str = "function end if else elseif for while break return in repeat until next TRUE FALSE NULL NA library require begin struct module using import export const local global let do try catch true false \
     data deriving instance where case of type class then newtype infixl infixr match with rec fun val open module sig effect subroutine program integer real implicit none call procedure var unit uses";
 
-fn code(line: &'static [&'static str], block: Option<(&'static str, &'static str)>, quotes: &'static str, triple: bool, words: &'static str) -> Language {
+fn code(
+    line: &'static [&'static str],
+    block: Option<(&'static str, &'static str)>,
+    quotes: &'static str,
+    triple: bool,
+    words: &'static str,
+) -> Language {
     Language { line, block, quotes, triple, words, any_case: false, way: Way::Code }
 }
 
@@ -70,17 +76,20 @@ pub fn language(name: &str) -> Option<Language> {
     let ext = lower.rsplit('.').next().unwrap_or("");
     let c = Some(("/*", "*/"));
     Some(match ext {
-        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "glsl" | "hlsl" | "wgsl" | "vert" | "frag" | "shader" | "ino" | "m" | "mm" => {
-            code(&["//"], c, "\"'", false, C)
-        }
+        "c" | "h" | "cpp" | "cc" | "cxx" | "hpp" | "hh" | "glsl" | "hlsl" | "wgsl" | "vert" | "frag" | "shader"
+        | "ino" | "m" | "mm" => code(&["//"], c, "\"'", false, C),
         "rs" => code(&["//"], c, "\"", false, RUST),
         "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "vue" | "svelte" | "astro" => code(&["//"], c, "\"'`", false, JS),
         "py" | "pyw" | "pyi" | "gd" => code(&["#"], None, "\"'", true, PYTHON),
-        "java" | "cs" | "kt" | "kts" | "swift" | "dart" | "scala" | "groovy" | "gradle" | "php" | "proto" | "fx" => code(&["//"], c, "\"'", true, JAVA),
+        "java" | "cs" | "kt" | "kts" | "swift" | "dart" | "scala" | "groovy" | "gradle" | "php" | "proto" | "fx" => {
+            code(&["//"], c, "\"'", true, JAVA)
+        }
         "go" | "zig" | "v" | "nim" | "odin" => code(&["//"], c, "\"'`", false, GO),
         "rb" | "ex" | "exs" | "gemspec" | "rake" => code(&["#"], None, "\"'", false, RUBY),
         "lua" | "luau" => code(&["--"], Some(("--[[", "]]")), "\"'", false, RUBY),
-        "sh" | "bash" | "zsh" | "fish" | "makefile" | "make" | "mk" | "dockerfile" | "cmake" | "env" => code(&["#"], None, "\"'", false, SHELL),
+        "sh" | "bash" | "zsh" | "fish" | "makefile" | "make" | "mk" | "dockerfile" | "cmake" | "env" => {
+            code(&["#"], None, "\"'", false, SHELL)
+        }
         "ps1" | "psm1" | "psd1" => Language { any_case: true, ..code(&["#"], Some(("<#", "#>")), "\"'", false, SHELL) },
         "bat" | "cmd" => Language { any_case: true, ..code(&["::", "rem ", "REM "], None, "\"", false, SHELL) },
         "sql" => Language { any_case: true, ..code(&["--"], c, "'\"", false, SQL) },
@@ -91,15 +100,25 @@ pub fn language(name: &str) -> Option<Language> {
         "clj" | "asm" | "s" | "lisp" | "el" => code(&[";"], None, "\"", false, MATH),
         "tex" | "bib" | "erl" => code(&["%"], None, "", false, ""),
         "vb" | "vbs" | "bas" => Language { any_case: true, ..code(&["'"], None, "\"", false, JAVA) },
-        "json" | "jsonc" | "json5" | "ipynb" | "geojson" | "webmanifest" => Language { way: Way::Data, ..code(&["//"], c, "\"", false, DATA) },
-        "yml" | "yaml" | "toml" | "ini" | "cfg" | "conf" | "properties" | "editorconfig" | "gitignore" | "gitattributes" | "reg" | "inf" | "url"
-        | "desktop" | "lock" | "gitconfig" => Language { way: Way::Data, ..code(&["#", ";"], None, "\"'", false, DATA) },
-        "xml" | "html" | "htm" | "xhtml" | "svg" | "xaml" | "plist" | "csproj" | "vcxproj" | "props" | "targets" | "resx" | "manifest" | "rss" | "gltf" => {
+        "json" | "jsonc" | "json5" | "ipynb" | "geojson" | "webmanifest" => {
+            Language { way: Way::Data, ..code(&["//"], c, "\"", false, DATA) }
+        }
+        "yml" | "yaml" | "toml" | "ini" | "cfg" | "conf" | "properties" | "editorconfig" | "gitignore"
+        | "gitattributes" | "reg" | "inf" | "url" | "desktop" | "lock" | "gitconfig" => {
+            Language { way: Way::Data, ..code(&["#", ";"], None, "\"'", false, DATA) }
+        }
+        "xml" | "html" | "htm" | "xhtml" | "svg" | "xaml" | "plist" | "csproj" | "vcxproj" | "props" | "targets"
+        | "resx" | "manifest" | "rss" | "gltf" => {
             Language { way: Way::Tags, ..code(&[], Some(("<!--", "-->")), "\"'", false, "") }
         }
         "diff" | "patch" => Language { way: Way::Diff, ..code(&[], None, "", false, "") },
-        "md" | "markdown" | "mdx" | "rst" | "adoc" | "org" => Language { way: Way::Marks, ..code(&[], None, "", false, "") },
-        "log" => Language { any_case: true, ..code(&[], None, "\"", false, "error fail failed fatal exception panic warn warning") },
+        "md" | "markdown" | "mdx" | "rst" | "adoc" | "org" => {
+            Language { way: Way::Marks, ..code(&[], None, "", false, "") }
+        }
+        "log" => Language {
+            any_case: true,
+            ..code(&[], None, "\"", false, "error fail failed fatal exception panic warn warning")
+        },
         _ => return None,
     })
 }
@@ -220,7 +239,11 @@ impl Language {
                 continue;
             }
             let word_before = i > 0 && (b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_');
-            if self.line.iter().any(|l| starts(l) && !(word_before || (*l == "#" && i > 0 && !b[i - 1].is_ascii_whitespace())) && !(*l == "//" && i > 0 && b[i - 1] == b':')) {
+            if self.line.iter().any(|l| {
+                starts(l)
+                    && !(word_before || (*l == "#" && i > 0 && !b[i - 1].is_ascii_whitespace()))
+                    && !(*l == "//" && i > 0 && b[i - 1] == b':')
+            }) {
                 out.push((i, b.len(), Class::Comment));
                 return NORMAL;
             }
@@ -266,12 +289,15 @@ impl Language {
                 let dash = matches!(self.way, Way::Data) || std::ptr::eq(self.words, CSS);
                 let n = rest
                     .iter()
-                    .take_while(|c| c.is_ascii_alphanumeric() || **c == b'_' || **c >= 128 || (dash && (**c == b'-' || **c == b'.')))
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric() || **c == b'_' || **c >= 128 || (dash && (**c == b'-' || **c == b'.'))
+                    })
                     .count();
                 let w = &rest[..n];
-                let known = self.words.split_ascii_whitespace().any(|k| {
-                    if self.any_case { k.as_bytes().eq_ignore_ascii_case(w) } else { k.as_bytes() == w }
-                });
+                let known = self
+                    .words
+                    .split_ascii_whitespace()
+                    .any(|k| if self.any_case { k.as_bytes().eq_ignore_ascii_case(w) } else { k.as_bytes() == w });
                 if known {
                     out.push((i, i + n, Class::Keyword));
                 } else if self.way == Way::Data {
@@ -286,9 +312,15 @@ impl Language {
                 i += n;
                 continue;
             }
-            if self.way == Way::Data && c == b'[' && b[..i].iter().all(|c| c.is_ascii_whitespace()) && !std::ptr::eq(self.quotes, "\"") {
+            if self.way == Way::Data
+                && c == b'['
+                && b[..i].iter().all(|c| c.is_ascii_whitespace())
+                && !std::ptr::eq(self.quotes, "\"")
+            {
                 // [section]
-                if let Some(e) = memchr::memchr(b']', rest).filter(|e| b[i + e + 1..].iter().all(|c| c.is_ascii_whitespace() || *c == b']')) {
+                if let Some(e) = memchr::memchr(b']', rest)
+                    .filter(|e| b[i + e + 1..].iter().all(|c| c.is_ascii_whitespace() || *c == b']'))
+                {
                     out.push((i, i + e + 1, Class::Keyword));
                     return NORMAL;
                 }
@@ -310,7 +342,9 @@ mod tests {
         for line in text.lines() {
             let mut out = vec![];
             state = l.read(line.as_bytes(), state, &mut out);
-            all.extend(out.iter().map(|(a, b, c)| (String::from_utf8_lossy(&line.as_bytes()[*a..*b]).into_owned(), *c)));
+            all.extend(
+                out.iter().map(|(a, b, c)| (String::from_utf8_lossy(&line.as_bytes()[*a..*b]).into_owned(), *c)),
+            );
         }
         all
     }
@@ -343,9 +377,15 @@ mod tests {
 
     #[test]
     fn never_out_of_the_line() {
-        for name in ["a.rs", "a.py", "a.js", "a.html", "a.json", "a.ini", "a.sql", "a.lua", "a.ps1", "a.md", "a.diff", "a.log", "a.css"] {
+        for name in [
+            "a.rs", "a.py", "a.js", "a.html", "a.json", "a.ini", "a.sql", "a.lua", "a.ps1", "a.md", "a.diff", "a.log",
+            "a.css",
+        ] {
             let l = language(name).unwrap();
-            for text in ["", "\"", "'", "`", "\\", "\"\\", "/*", "<", "<a", "<a b='", "[", "é\"é", "\"\"\"", "--[[", "<!-", "1.", "#"] {
+            for text in [
+                "", "\"", "'", "`", "\\", "\"\\", "/*", "<", "<a", "<a b='", "[", "é\"é", "\"\"\"", "--[[", "<!-",
+                "1.", "#",
+            ] {
                 for state in 0..6 {
                     let mut out = vec![];
                     l.read(text.as_bytes(), state, &mut out);

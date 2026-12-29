@@ -55,7 +55,8 @@ impl Sheet {
         // Which sign is between the cells: the one that is in the first row most often.
         let first = &data[..starts.get(1).map_or(data.len(), |s| *s as usize)];
         let many = |c: u8| cells(first, c).len();
-        let cut = if tabs { b'\t' } else { [b',', b';', b'\t', b'|'].into_iter().rev().max_by_key(|c| many(*c)).unwrap() };
+        let cut =
+            if tabs { b'\t' } else { [b',', b';', b'\t', b'|'].into_iter().rev().max_by_key(|c| many(*c)).unwrap() };
         let mut s = Sheet::Rows { data, starts, cut, wide: 0 };
         let most = (0..s.height().min(1000)).map(|i| s.row(i).len()).max().unwrap_or(1);
         if let Sheet::Rows { wide, .. } = &mut s {
@@ -67,7 +68,13 @@ impl Sheet {
     pub fn height(&self) -> usize {
         match self {
             Sheet::Cells(r) => r.end().map_or(0, |e| e.0 as usize + 1),
-            Sheet::Rows { starts, data, .. } => if data.is_empty() { 0 } else { starts.len() },
+            Sheet::Rows { starts, data, .. } => {
+                if data.is_empty() {
+                    0
+                } else {
+                    starts.len()
+                }
+            }
         }
     }
 
@@ -80,7 +87,9 @@ impl Sheet {
 
     pub fn row(&self, i: usize) -> Vec<String> {
         match self {
-            Sheet::Cells(r) => (0..self.width()).map(|c| r.get_value((i as u32, c as u32)).map_or(String::new(), words)).collect(),
+            Sheet::Cells(r) => {
+                (0..self.width()).map(|c| r.get_value((i as u32, c as u32)).map_or(String::new(), words)).collect()
+            }
             Sheet::Rows { data, starts, cut, .. } => {
                 let a = starts[i] as usize;
                 let b = starts.get(i + 1).map_or(data.len(), |b| *b as usize);
@@ -92,7 +101,9 @@ impl Sheet {
     /// Numbers stand at the right.
     pub fn is_number(&self, i: usize, c: usize) -> Option<bool> {
         match self {
-            Sheet::Cells(r) => r.get_value((i as u32, c as u32)).map(|v| matches!(v, Data::Int(_) | Data::Float(_) | Data::DateTime(_))),
+            Sheet::Cells(r) => r
+                .get_value((i as u32, c as u32))
+                .map(|v| matches!(v, Data::Int(_) | Data::Float(_) | Data::DateTime(_))),
             _ => None,
         }
     }

@@ -13,7 +13,9 @@ fn put(key: &str, name: &str, value: &str) -> bool {
     let wide: Vec<u16> = value.encode_utf16().chain([0]).collect();
     let name = HSTRING::from(name);
     let data = Some(wide.as_ptr() as *const _);
-    unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &name, REG_SZ.0, data, wide.len() as u32 * 2).is_ok() }
+    unsafe {
+        RegSetKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &name, REG_SZ.0, data, wide.len() as u32 * 2).is_ok()
+    }
 }
 
 fn drop_key(key: &str) {
@@ -46,7 +48,15 @@ pub fn is_there() -> bool {
             return false;
         }
         let mut b = vec![0u16; n as usize / 2 + 1];
-        let _ = RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            &key,
+            None,
+            RRF_RT_REG_SZ,
+            None,
+            Some(b.as_mut_ptr() as *mut _),
+            Some(&mut n),
+        );
         String::from_utf16_lossy(&b).to_lowercase().contains(&exe)
     }
 }
@@ -70,7 +80,10 @@ pub fn add() -> bool {
         ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
         for e in list {
             // These start something. Windows must go on doing that.
-            if matches!(e, "bat" | "cmd" | "reg" | "url" | "inf" | "msix" | "appx" | "msixbundle" | "appxbundle" | "jar") {
+            if matches!(
+                e,
+                "bat" | "cmd" | "reg" | "url" | "inf" | "msix" | "appx" | "msixbundle" | "appxbundle" | "jar"
+            ) {
                 continue;
             }
             put(&format!("{ABOUT}\\FileAssociations"), &format!(".{e}"), &name);
@@ -128,7 +141,8 @@ fn own_path() -> String {
             return String::new();
         }
         let mut b = vec![0u16; n as usize / 2 + 1];
-        let _ = RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
+        let _ =
+            RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
         let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
         String::from_utf16_lossy(&b[..end])
     }
@@ -163,7 +177,8 @@ pub fn set_command(on: bool) -> bool {
     let wide: Vec<u16> = all.join(";").encode_utf16().chain([0]).collect();
     unsafe {
         let data = Some(wide.as_ptr() as *const _);
-        let ok = RegSetKeyValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), REG_EXPAND_SZ.0, data, wide.len() as u32 * 2).is_ok();
+        let ok =
+            RegSetKeyValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), REG_EXPAND_SZ.0, data, wide.len() as u32 * 2).is_ok();
         // New terminals ask Windows, and Windows has to know.
         let l = LPARAM(w!("Environment").as_ptr() as isize);
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), l, SMTO_ABORTIFHUNG, 1000, None);

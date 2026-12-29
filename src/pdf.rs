@@ -258,7 +258,11 @@ impl Doc {
         unsafe {
             let h = (l._LoadCustomDocument)(&mut *access, word.as_ptr());
             if h.is_null() {
-                return Err(if (l._GetLastError)() == 4 { Trouble::Locked } else { why(crate::picture::decode::DAMAGED) });
+                return Err(if (l._GetLastError)() == 4 {
+                    Trouble::Locked
+                } else {
+                    why(crate::picture::decode::DAMAGED)
+                });
             }
             let mut info = Box::new([0usize; 48]);
             info[0] = 1;
@@ -318,7 +322,8 @@ impl Doc {
             let (x, y) = (-((t.x * TILE) as c_int), -((t.y * TILE) as c_int));
             let (pw, ph, turn) = (pw as c_int, ph as c_int, t.turn as c_int);
             unsafe {
-                let b = (self.l.Bitmap_CreateEx)(w as c_int, h as c_int, 4, data.as_mut_ptr() as *mut _, w as c_int * 4);
+                let b =
+                    (self.l.Bitmap_CreateEx)(w as c_int, h as c_int, 4, data.as_mut_ptr() as *mut _, w as c_int * 4);
                 if !b.is_null() {
                     // 1: with notes and marks
                     (self.l._RenderPageBitmap)(b, p, x, y, pw, ph, turn, 1);
@@ -338,7 +343,9 @@ impl Doc {
         let fine = 16.0;
         let at = |x: f64, y: f64| {
             let (mut dx, mut dy) = (0, 0);
-            unsafe { (self.l._PageToDevice)(p, 0, 0, (w * fine) as c_int, (h * fine) as c_int, 0, x, y, &mut dx, &mut dy) };
+            unsafe {
+                (self.l._PageToDevice)(p, 0, 0, (w * fine) as c_int, (h * fine) as c_int, 0, x, y, &mut dx, &mut dy)
+            };
             (dx as f32 / fine, dy as f32 / fine)
         };
         let (a, b) = (at(l, t), at(r, b));
@@ -359,7 +366,8 @@ impl Doc {
             return None;
         }
         unsafe {
-            let i = usize::try_from((self.l.Dest_GetDestPageIndex)(self.h, d)).ok().filter(|i| *i < self.sizes.len())?;
+            let i =
+                usize::try_from((self.l.Dest_GetDestPageIndex)(self.h, d)).ok().filter(|i| *i < self.sizes.len())?;
             let (mut hx, mut hy, mut hz, mut x, mut y, mut z) = (0, 0, 0, 0.0, 0.0, 0.0);
             (self.l.Dest_GetLocationInPage)(d, &mut hx, &mut hy, &mut hz, &mut x, &mut y, &mut z);
             // Good enough without opening the page: only a page on its side is not right.

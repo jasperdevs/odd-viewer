@@ -196,9 +196,11 @@ pub fn hand_over(path: &Path) -> bool {
 }
 
 pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: Instant) -> Result<()> {
+    let card = Gfx::begin();
     unsafe {
         let _ = OleInitialize(None);
         let s = Settings::load();
+        crate::testing::step("settings", started);
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 6);
         let store = Store::new(threads, |p| {
             let p = p.to_owned();
@@ -209,17 +211,18 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         let paths: Vec<PathBuf> = paths.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
         let path = paths.first().cloned();
         let early = path.as_deref().and_then(files::kind_by_name);
-        match early {
-            Some(Kind::Picture) => {
-                // Without its colors nothing can be read right, and asking for them takes less than a millisecond.
-                decode::set_screen_profile(window::screen_profile(HWND::default()));
-                store.want(vec![path.clone().unwrap()]);
+        // Without the colors of the screen no picture can be read right, and asking for them takes a while.
+        let (first, all) = (path.clone().filter(|_| early == Some(Kind::Picture)), store.clone());
+        std::thread::spawn(move || {
+            decode::set_screen_profile(window::screen_profile(HWND::default()));
+            if let Some(p) = first {
+                all.want(vec![p]);
             }
-            Some(Kind::Video | Kind::Audio) => {
-                std::thread::spawn(crate::mpv::lib);
-            }
-            _ => {}
+        });
+        if matches!(early, Some(Kind::Video | Kind::Audio)) {
+            std::thread::spawn(crate::mpv::lib);
         }
+        crate::testing::step("file asked", started);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -231,7 +234,9 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let g = Rc::new(Gfx::new()?);
+        let Over(g) = card.join().map_err(|_| Error::from(E_FAIL))??;
+        let g = Rc::new(g);
+        crate::testing::step("graphics", started);
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_ACCEPTFILES,
             CLASS,
@@ -246,14 +251,14 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             Some(instance),
             None,
         )?;
+        crate::testing::step("window made", started);
         let show = window::put_back(hwnd, s.text("window"));
-        if early != Some(Kind::Picture) {
-            decode::set_screen_profile(window::screen_profile(hwnd));
-        }
         let t = Theme::load(s.text("theme"));
         window::dress(hwnd, t.dark);
         let (w, h) = window::client(hwnd);
+        crate::testing::step("window dressed", started);
         let surface = Surface::new(&g, hwnd, w, h)?;
+        crate::testing::step("surface", started);
         let mut ui = Ui::new();
         ui.animate = s.yes("animations") && animations_wanted();
         let app = App {
@@ -301,6 +306,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             first_picture: None,
             paint_times: vec![],
         };
+        crate::testing::step("parts", started);
         APP.with(|a| *a.borrow_mut() = Some(app));
         WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         with(|a| {
@@ -315,14 +321,18 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             let g = with(|a| a.g.clone()).unwrap();
             views::settings::welcome(g);
         }
+        crate::testing::step("app", started);
         // No empty window: it comes with its first picture, or after a moment without it.
         let until = Instant::now() + Duration::from_millis(350);
         turn_messages(|a| {
             let wait = (a.path.is_some() && a.view.is_none() && Instant::now() < until) || views::settings::welcoming();
             if !wait && !a.shown {
                 a.shown = true;
+                crate::testing::step("picture there", started);
                 a.paint();
+                crate::testing::step("painted", started);
                 let _ = ShowWindow(a.hwnd, show);
+                crate::testing::step("shown", started);
                 let _ = SetForegroundWindow(a.hwnd);
                 a.next = Some(Instant::now());
             }
@@ -763,7 +773,9 @@ impl App {
         self.path = Some(path.clone());
         self.changed = None;
         self.set_title();
+        crate::testing::step("title", self.started);
         self.look_beside(&path);
+        crate::testing::step("beside", self.started);
         let early = files::kind_by_name(&path);
         if early == Some(Kind::Picture) && files::ends_with(&path) != "raw" {
             self.kind = Kind::Picture;
@@ -892,7 +904,8 @@ impl App {
             self.player = Player::new((w, h), &options, show, wake).map(Rc::new);
         }
         let Some(p) = self.player.clone() else {
-            let why = "The file libmpv-2.dll is missing beside OddViewer. Get OddViewer again and keep its files together.";
+            let why =
+                "The file libmpv-2.dll is missing beside OddViewer. Get OddViewer again and keep its files together.";
             return self.trouble(self.turn, "Videos and sounds can't be played", why);
         };
         self.kind = kind;
@@ -1064,8 +1077,10 @@ impl App {
             self.list_folder = Some(PathBuf::from("*"));
             self.list = all;
         }
-        unsafe {
-            let _ = SetForegroundWindow(self.hwnd);
+        if self.shown {
+            unsafe {
+                let _ = SetForegroundWindow(self.hwnd);
+            }
         }
     }
 
@@ -1159,7 +1174,8 @@ impl App {
             self.pressed = false;
             self.run(Cmd::FullScreen);
         }
-        let whole = self.view.as_mut().and_then(|v| v.as_any().downcast_ref::<PictureView>()).is_some_and(|v| !v.is_zoomed());
+        let whole =
+            self.view.as_mut().and_then(|v| v.as_any().downcast_ref::<PictureView>()).is_some_and(|v| !v.is_zoomed());
         self.drag_out = (whole && n == 1 && !self.full.on.get()).then_some((px, py));
     }
 
@@ -1469,7 +1485,9 @@ impl App {
                 std::thread::spawn(move || unsafe {
                     let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
                     let ok = files::set_wallpaper(&p);
-                    post(move |a| a.say(if ok { "Background set" } else { "Windows can't use this picture as a background" }));
+                    post(move |a| {
+                        a.say(if ok { "Background set" } else { "Windows can't use this picture as a background" })
+                    });
                 });
             }
             Cmd::Delete => {
@@ -1550,7 +1568,8 @@ impl App {
         }
         // The next one is on the screen before Windows is done with this one.
         let i = self.index();
-        let after = i.and_then(|i| self.list.get(i + 1).or_else(|| i.checked_sub(1).and_then(|i| self.list.get(i)))).cloned();
+        let after =
+            i.and_then(|i| self.list.get(i + 1).or_else(|| i.checked_sub(1).and_then(|i| self.list.get(i)))).cloned();
         self.leave_view();
         let turn = self.turn;
         std::thread::spawn(move || unsafe {
@@ -1581,7 +1600,11 @@ impl App {
                 }
                 _ => {
                     let nobin = done == files::Deleted::NoBin;
-                    a.say(if nobin { "Not deleted. This drive has no Recycle Bin." } else { "Not deleted. Another program uses the file." });
+                    a.say(if nobin {
+                        "Not deleted. This drive has no Recycle Bin."
+                    } else {
+                        "Not deleted. Another program uses the file."
+                    });
                     if a.turn == turn && a.view.is_none() {
                         a.reopen();
                     }
@@ -1695,7 +1718,12 @@ impl App {
         let rests = self.last_mouse.elapsed().as_millis() > 2000;
         let over = self.ui.hot != 0;
         let hides = self.view.as_ref().is_some_and(|v| v.hides_bar()) && self.s.text("bar") == "rests" && video;
-        let want = !hides || !rests || (over && !self.full.on.get()) || self.menu.is_some() || self.ui.ring || self.ui.active != 0;
+        let want = !hides
+            || !rests
+            || (over && !self.full.on.get())
+            || self.menu.is_some()
+            || self.ui.ring
+            || self.ui.active != 0;
         let bar = self.ui.fade(id("the bar"), want as u8 as f32, if want { 100.0 } else { 250.0 });
         let t = self.t.clone();
         let title = if self.path.is_some() { self.name() } else { "OddViewer".to_string() };
@@ -1932,7 +1960,14 @@ fn facts(
     pen.ui.ground(r, "Details");
     pen.p.fill(rect(r.x, r.y, r.w, r.h), t.page);
     pen.p.text(pen.g, "Details", STRONG, rect(r.x + 16.0, r.y + 8.0, 150.0, 32.0), Align::Left, t.text);
-    if pen.icon_button("close details", icons::CLOSE, rect(r.right() - 40.0, r.y + 8.0, 32.0, 32.0), "Close (I)", false, true) {
+    if pen.icon_button(
+        "close details",
+        icons::CLOSE,
+        rect(r.right() - 40.0, r.y + 8.0, 32.0, 32.0),
+        "Close (I)",
+        false,
+        true,
+    ) {
         cmds.push(Cmd::Info);
     }
     let mut all = vec![("Name".to_string(), disk.0.file_name().unwrap_or_default().to_string_lossy().into_owned())];
@@ -1999,14 +2034,22 @@ pub fn draw_menu(pen: &mut Pen, m: &mut Menu, whole: Rect) -> Option<Cmd> {
     let left = if icons_there { 40.0 } else { 14.0 };
     let words = m.items.iter().map(|i| pen.g.width(&i.text, TEXT)).fold(0.0, f32::max);
     let keys = m.items.iter().map(|i| pen.g.width(i.keys, SMALL)).fold(0.0, f32::max);
-    let w = (left + words + if keys > 0.0 { keys + 32.0 } else { 0.0 } + 20.0).clamp(120.0, (whole.w - 8.0).min(420.0)).round();
+    let w = (left + words + if keys > 0.0 { keys + 32.0 } else { 0.0 } + 20.0)
+        .clamp(120.0, (whole.w - 8.0).min(420.0))
+        .round();
     let high: f32 = m.items.iter().map(row).sum::<f32>() + 8.0;
     let h = high.min(whole.h - 8.0);
     let pointer = m.at.w == 0.0;
     let x = if pointer { m.at.x } else { m.at.x + m.at.w / 2.0 - w / 2.0 };
     let below = m.at.bottom() + if pointer { 0.0 } else { 8.0 };
     let above = m.at.y - h - if pointer { 0.0 } else { 8.0 };
-    let y = if below + h <= whole.h - 4.0 { below } else if above >= 4.0 { above } else { whole.h - h - 4.0 };
+    let y = if below + h <= whole.h - 4.0 {
+        below
+    } else if above >= 4.0 {
+        above
+    } else {
+        whole.h - h - 4.0
+    };
     let r = rect(x.clamp(4.0, (whole.w - w - 4.0).max(4.0)).round(), y.max(4.0).round(), w, h);
     m.scroll = m.scroll.clamp(0.0, high - h);
     let f = if pen.ui.animate { (m.since.elapsed().as_secs_f32() / 0.08).min(1.0) } else { 1.0 };

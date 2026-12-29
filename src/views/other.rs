@@ -93,7 +93,8 @@ impl View for Other {
         {
             let props = pixel_props(D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
             let size = D2D_SIZE_U { width: w, height: h };
-            self.bitmap = unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props).ok() };
+            self.bitmap =
+                unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props).ok() };
         }
         // Small ones stay small: Explorer has no larger one, and it would only be blurred.
         let room = (a.h - 230.0).clamp(48.0, 320.0);

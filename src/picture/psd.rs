@@ -48,7 +48,11 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     for c in 0..used {
         for y in 0..h {
             let from = b.take(lengths[c * h + y])?;
-            if packed == 1 { unpack(from, &mut row) } else { row.copy_from_slice(from) }
+            if packed == 1 {
+                unpack(from, &mut row)
+            } else {
+                row.copy_from_slice(from)
+            }
             let to = &mut planes[c][y * w..][..w];
             match bytes {
                 1 => to.copy_from_slice(&row),

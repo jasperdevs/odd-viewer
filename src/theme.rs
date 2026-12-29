@@ -80,7 +80,15 @@ pub struct Theme {
 fn number(key: PCWSTR, name: PCWSTR) -> Option<u32> {
     let (mut value, mut size) = (0u32, 4u32);
     let ok = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, key, name, RRF_RT_REG_DWORD, None, Some(&mut value as *mut _ as *mut _), Some(&mut size))
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key,
+            name,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut value as *mut _ as *mut _),
+            Some(&mut size),
+        )
     };
     ok.is_ok().then_some(value)
 }
@@ -110,7 +118,8 @@ fn accent(dark: bool) -> Option<Color> {
 pub fn animations_wanted() -> bool {
     let mut on = BOOL(1);
     unsafe {
-        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), Default::default());
+        let _ =
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), Default::default());
     }
     on.as_bool()
 }
@@ -118,7 +127,8 @@ pub fn animations_wanted() -> bool {
 fn high_contrast() -> bool {
     let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     unsafe {
-        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as *mut _), Default::default());
+        let _ =
+            SystemParametersInfoW(SPI_GETHIGHCONTRAST, h.cbSize, Some(&mut h as *mut _ as *mut _), Default::default());
     }
     h.dwFlags.contains(HCF_HIGHCONTRASTON)
 }

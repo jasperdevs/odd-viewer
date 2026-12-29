@@ -237,7 +237,8 @@ impl TextView {
             let mut u = 0;
             let mut b = 0;
             for (s, e, c) in parts {
-                let count = |from: usize, to: usize| String::from_utf8_lossy(&bytes[from..to]).encode_utf16().count() as u32;
+                let count =
+                    |from: usize, to: usize| String::from_utf8_lossy(&bytes[from..to]).encode_utf16().count() as u32;
                 u += count(b, s);
                 let n = count(s, e);
                 let which = match c {
@@ -329,7 +330,8 @@ impl TextView {
             i += 1;
         }
         let (l, _) = self.line(st, i);
-        let (mut tail, mut inside, mut m) = (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
+        let (mut tail, mut inside, mut m) =
+            (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
         unsafe {
             let _ = l.HitTestPoint(x - x0, y - top, &mut tail, &mut inside, &mut m);
         }
@@ -385,7 +387,8 @@ impl TextView {
 /// One step larger or smaller.
 pub fn other_size(s: &Settings, larger: bool) -> String {
     let all = [12, 14, 16, 18, 20, 24];
-    let i = all.iter().position(|a| *a == s.number("text-size") as i32).unwrap_or(1) as i32 + if larger { 1 } else { -1 };
+    let i =
+        all.iter().position(|a| *a == s.number("text-size") as i32).unwrap_or(1) as i32 + if larger { 1 } else { -1 };
     all[i.clamp(0, 5) as usize].to_string()
 }
 
@@ -415,7 +418,13 @@ pub fn find_all(text: &[u8], what: &str, most: usize) -> Vec<usize> {
 fn guess(t: &[u8]) -> Option<Language> {
     let head = String::from_utf8_lossy(&t[..t.len().min(300)]).trim_start().to_string();
     let name = if head.starts_with("#!") {
-        if head.contains("python") { "a.py" } else if head.contains("node") { "a.js" } else { "a.sh" }
+        if head.contains("python") {
+            "a.py"
+        } else if head.contains("node") {
+            "a.js"
+        } else {
+            "a.sh"
+        }
     } else if head.starts_with("<?xml") || head.starts_with("<!DOCTYPE") || head.starts_with("<html") {
         "a.xml"
     } else if (head.starts_with('{') || head.starts_with('[')) && head.contains('"') {
@@ -443,7 +452,8 @@ impl View for TextView {
             let line = std::mem::take(&mut self.look) - 1;
             let below = self.top + (self.area.h / self.row * 0.8) as usize;
             if line < self.top || line >= below {
-                (self.top, self.off, self.rest) = (line.saturating_sub((self.area.h / self.row / 3.0) as usize), 0.0, 0.0);
+                (self.top, self.off, self.rest) =
+                    (line.saturating_sub((self.area.h / self.row / 3.0) as usize), 0.0, 0.0);
             }
         }
         if self.selecting {
@@ -532,7 +542,9 @@ impl View for TextView {
             self.rest = 0.0;
             self.scroll(st, 0.0);
         }
-        if self.selecting || (st.pen.ui.hot == 0 && st.pen.ui.x > st.area.x + gutter && st.area.has(st.pen.ui.x, st.pen.ui.y)) {
+        if self.selecting
+            || (st.pen.ui.hot == 0 && st.pen.ui.x > st.area.x + gutter && st.area.has(st.pen.ui.x, st.pen.ui.y))
+        {
             st.pen.ui.cursor = Cursor::Text;
         }
         if self.finding {
@@ -554,7 +566,10 @@ impl View for TextView {
     fn bar(&mut self, st: &mut Stage) {
         let sizes = ["12", "14", "16", "18", "20", "24"]
             .iter()
-            .map(|s| Item { on: st.s.text("text-size") == *s, ..item(' ', s, "", Cmd::SetText("text-size".into(), s.to_string())) })
+            .map(|s| Item {
+                on: st.s.text("text-size") == *s,
+                ..item(' ', s, "", Cmd::SetText("text-size".into(), s.to_string()))
+            })
             .collect();
         let wrap = st.s.yes("wrap");
         let mut tools = vec![
@@ -563,11 +578,16 @@ impl View for TextView {
             Tool::Line,
             tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
             Tool::Button { icon: icons::WRAP, name: "Break long lines (W)", on: wrap, enabled: true, cmd: Cmd::Wrap },
-            Tool::Words { text: st.s.text("text-size").to_string(), width: 40.0, name: "Text size", cmd: Cmd::Menu(sizes, Rect::default()) },
+            Tool::Words {
+                text: st.s.text("text-size").to_string(),
+                width: 40.0,
+                name: "Text size",
+                cmd: Cmd::Menu(sizes, Rect::default()),
+            },
         ];
-        if crate::files::kind_by_name(std::path::Path::new(&self.name)).is_some_and(|k| {
-            !matches!(k, crate::files::Kind::Text)
-        }) {
+        if crate::files::kind_by_name(std::path::Path::new(&self.name))
+            .is_some_and(|k| !matches!(k, crate::files::Kind::Text))
+        {
             tools.push(tool(icons::PICTURE, "Show it as it is meant", Cmd::AsPicture));
         }
         tools.push(tool(icons::MORE, "More", Cmd::More(Rect::default())));
@@ -675,7 +695,10 @@ impl View for TextView {
     }
 
     fn menu(&self) -> Vec<Item> {
-        vec![item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find), item(icons::TABLE, "Show the bytes", "", Cmd::AsBytes)]
+        vec![
+            item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find),
+            item(icons::TABLE, "Show the bytes", "", Cmd::AsBytes),
+        ]
     }
 
     fn facts(&self) -> Vec<(String, String)> {
@@ -708,10 +731,17 @@ impl TextView {
             i += 1;
         }
         let Some(s) = self.set.get(&i) else { return (i, 0) };
-        let (mut tail, mut inside, mut m) = (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
+        let (mut tail, mut inside, mut m) =
+            (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
         let gutter = self.area.w - self.form.0 - 20.0;
         unsafe {
-            let _ = s.layout.HitTestPoint(x - (self.area.x + gutter.floor() - self.left), y - top, &mut tail, &mut inside, &mut m);
+            let _ = s.layout.HitTestPoint(
+                x - (self.area.x + gutter.floor() - self.left),
+                y - top,
+                &mut tail,
+                &mut inside,
+                &mut m,
+            );
         }
         let n = m.textPosition as usize + if tail.as_bool() { m.length as usize } else { 0 };
         let text = String::from_utf8_lossy(&self.lines.text[self.lines.range(i)]);
@@ -731,7 +761,13 @@ pub fn find_bar(st: &mut Stage, field: &mut Field, at: usize, many: usize) -> Op
     let r = rect(st.area.right() - w - 20.0, st.area.y + 8.0, w, 40.0);
     st.pen.p.round(r, 8.0, st.pen.t.popup);
     st.pen.ui.ground(r, "Find");
-    let words = if field.text.is_empty() { String::new() } else if many == 0 { "None".into() } else { format!("{at} of {many}") };
+    let words = if field.text.is_empty() {
+        String::new()
+    } else if many == 0 {
+        "None".into()
+    } else {
+        format!("{at} of {many}")
+    };
     let mut out = None;
     let f = rect(r.x + 4.0, r.y + 4.0, w - 8.0 - 96.0 - 68.0, 32.0);
     let a = st.pen.field("find", field, f, "Find");
@@ -749,7 +785,8 @@ pub fn find_bar(st: &mut Stage, field: &mut Field, at: usize, many: usize) -> Op
     if st.pen.icon_button("find down", icons::DOWN, rect(x + 32.0, r.y + 4.0, 32.0, 32.0), "Next (F3)", false, some) {
         out = Some(Find::Step(1));
     }
-    if st.pen.icon_button("find close", icons::CLOSE, rect(x + 64.0, r.y + 4.0, 32.0, 32.0), "Close (Esc)", false, true) {
+    if st.pen.icon_button("find close", icons::CLOSE, rect(x + 64.0, r.y + 4.0, 32.0, 32.0), "Close (Esc)", false, true)
+    {
         out = Some(Find::Close);
     }
     out

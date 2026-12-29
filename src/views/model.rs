@@ -78,7 +78,19 @@ unsafe impl Send for ModelView {}
 
 unsafe fn compile(name: PCSTR, kind: PCSTR) -> Result<Vec<u8>> {
     let mut out = None;
-    D3DCompile(SHADER.as_ptr() as *const _, SHADER.len(), None, None, None, name, kind, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &mut out, None)?;
+    D3DCompile(
+        SHADER.as_ptr() as *const _,
+        SHADER.len(),
+        None,
+        None,
+        None,
+        name,
+        kind,
+        D3DCOMPILE_OPTIMIZATION_LEVEL3,
+        0,
+        &mut out,
+        None,
+    )?;
     let b = out.unwrap();
     Ok(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec())
 }
@@ -111,7 +123,8 @@ impl Card {
         };
         let data = D3D11_SUBRESOURCE_DATA { pSysMem: m.corners.as_ptr() as *const _, ..Default::default() };
         d.CreateBuffer(&about, Some(&data), Some(&mut corners))?;
-        let about = D3D11_BUFFER_DESC { ByteWidth: 128, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
+        let about =
+            D3D11_BUFFER_DESC { ByteWidth: 128, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
         d.CreateBuffer(&about, None, Some(&mut with))?;
         let (mut sampler, mut raster, mut depth) = (None, None, None);
         let about = D3D11_SAMPLER_DESC {
@@ -202,7 +215,11 @@ impl Card {
         };
         let many = make(DXGI_FORMAT_B8G8R8A8_UNORM, sample, D3D11_BIND_RENDER_TARGET)?;
         let deep = make(DXGI_FORMAT_D32_FLOAT, sample, D3D11_BIND_DEPTH_STENCIL)?;
-        let one = make(DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC { Count: 1, Quality: 0 }, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET)?;
+        let one = make(
+            DXGI_FORMAT_B8G8R8A8_UNORM,
+            DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET,
+        )?;
         let (mut view, mut dv) = (None, None);
         d.CreateRenderTargetView(&many, None, Some(&mut view))?;
         d.CreateDepthStencilView(&deep, None, Some(&mut dv))?;
@@ -220,11 +237,16 @@ impl Card {
         cx.OMSetRenderTargets(Some(&[Some(t.view.clone())]), &t.deep);
         cx.OMSetDepthStencilState(&self.depth, 0);
         cx.OMSetBlendState(None, None, u32::MAX);
-        let port = D3D11_VIEWPORT { Width: t.size.0 as f32, Height: t.size.1 as f32, MaxDepth: 1.0, ..Default::default() };
+        let port =
+            D3D11_VIEWPORT { Width: t.size.0 as f32, Height: t.size.1 as f32, MaxDepth: 1.0, ..Default::default() };
         cx.RSSetViewports(Some(&[port]));
         cx.RSSetState(&self.raster);
         cx.IASetInputLayout(&self.layout);
-        cx.IASetPrimitiveTopology(if m.points { D3D_PRIMITIVE_TOPOLOGY_POINTLIST } else { D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST });
+        cx.IASetPrimitiveTopology(if m.points {
+            D3D_PRIMITIVE_TOPOLOGY_POINTLIST
+        } else {
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST
+        });
         let (stride, from) = (size_of::<Corner>() as u32, 0);
         cx.IASetVertexBuffers(0, 1, Some(&Some(self.corners.clone())), Some(&stride), Some(&from));
         cx.VSSetShader(&self.vs, None);
@@ -334,7 +356,14 @@ impl View for ModelView {
             }
             if let Some(t) = &card.target {
                 let r = rect(a.x, a.y, size.0 as f32 / st.scale, size.1 as f32 / st.scale);
-                st.pen.p.dc.DrawBitmap(&t.bitmap, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
+                st.pen.p.dc.DrawBitmap(
+                    &t.bitmap,
+                    Some(&r.d2d()),
+                    1.0,
+                    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    None,
+                    None,
+                );
             }
         }
     }

@@ -40,7 +40,9 @@ pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
         let mut out = vec![];
         for i in 0..z.len() {
             let Ok(f) = z.by_index_raw(i) else { continue };
-            let changed = f.last_modified().map(|d| format!("{}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute()));
+            let changed = f
+                .last_modified()
+                .map(|d| format!("{}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute()));
             out.push(Entry {
                 name: f.name().unwrap_or_default().replace('\\', "/").trim_matches('/').to_string(),
                 size: f.size(),
@@ -57,8 +59,16 @@ pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
         return Ok(out);
     }
     // One file that is only packed, such as a .gz, is no archive.
-    if let Some(n) = path.file_stem().filter(|_| matches!(crate::files::ends_with(path).as_str(), "gz" | "bz2" | "xz" | "zst" | "lz" | "lzma")) {
-        return Ok(vec![Entry { name: n.to_string_lossy().into_owned(), size: 0, folder: false, changed: String::new() }]);
+    if let Some(n) = path
+        .file_stem()
+        .filter(|_| matches!(crate::files::ends_with(path).as_str(), "gz" | "bz2" | "xz" | "zst" | "lz" | "lzma"))
+    {
+        return Ok(vec![Entry {
+            name: n.to_string_lossy().into_owned(),
+            size: 0,
+            folder: false,
+            changed: String::new(),
+        }]);
     }
     if said.status.success() { Ok(out) } else { Err(damaged()) }
 }
@@ -99,7 +109,11 @@ pub fn tidy(all: bool) {
     }
     let day = std::time::Duration::from_secs(86400);
     for e in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
-        let ours = e.file_name().to_string_lossy().strip_prefix("OddViewer-").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
+        let ours = e
+            .file_name()
+            .to_string_lossy()
+            .strip_prefix("OddViewer-")
+            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
         let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > day));
         if ours && old {
             let _ = std::fs::remove_dir_all(e.path());
@@ -151,14 +165,18 @@ pub fn take(path: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
         let mut f = File::create(&half).map_err(trouble)?;
         let done = match &mut zip {
             Some(z) => {
-                let i = (0..z.len()).find(|i| z.name_for_index(*i).is_some_and(|x| x.unwrap_or_default().replace('\\', "/").trim_matches('/') == n));
+                let i = (0..z.len()).find(|i| {
+                    z.name_for_index(*i)
+                        .is_some_and(|x| x.unwrap_or_default().replace('\\', "/").trim_matches('/') == n)
+                });
                 let mut from = i.and_then(|i| z.by_index(i).ok()).ok_or("It is damaged, or it has a password.")?;
                 std::io::copy(&mut from, &mut f).map(|_| ())
             }
             None => {
                 let mut c = tar();
                 // These letters have a meaning for tar.
-                let plain: String = n.chars().flat_map(|c| if "*?[]\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
+                let plain: String =
+                    n.chars().flat_map(|c| if "*?[]\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
                 c.arg("-xOf").arg(path).arg("--").arg(plain).stdout(Stdio::piped());
                 c.spawn().and_then(|mut p| {
                     let n = std::io::copy(p.stdout.as_mut().unwrap(), &mut f)?;

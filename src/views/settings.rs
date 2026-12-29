@@ -65,7 +65,14 @@ const PAGES: [(&str, char); 6] = [
     ("About", icons::INFO),
 ];
 
-const fn row(page: usize, part: &'static str, icon: char, title: &'static str, text: &'static str, control: Control) -> Row {
+const fn row(
+    page: usize,
+    part: &'static str,
+    icon: char,
+    title: &'static str,
+    text: &'static str,
+    control: Control,
+) -> Row {
     Row { page, part, icon, title, text, control }
 }
 
@@ -76,29 +83,151 @@ const fn key(part: &'static str, title: &'static str, keys: &'static str) -> Row
 use Control::*;
 
 const ROWS: &[Row] = &[
-    row(0, "Startup", icons::FILE, "Files that OddViewer opens", "Windows shows a list, and you choose there.", Button("Choose", Does::Associate)),
-    row(0, "Startup", icons::WINDOW, "One window", "A file you open takes the place of the one before.", Switch("one-window")),
+    row(
+        0,
+        "Startup",
+        icons::FILE,
+        "Files that OddViewer opens",
+        "Windows shows a list, and you choose there.",
+        Button("Choose", Does::Associate),
+    ),
+    row(
+        0,
+        "Startup",
+        icons::WINDOW,
+        "One window",
+        "A file you open takes the place of the one before.",
+        Switch("one-window"),
+    ),
     row(0, "Startup", icons::CODE, "Use in the terminal", "Type oddviewer in any new terminal.", State(Does::Terminal)),
-    row(0, "Appearance", icons::THEME, "Look", "Light, dark, or the same as Windows.", Choice("theme", &[("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")])),
+    row(
+        0,
+        "Appearance",
+        icons::THEME,
+        "Look",
+        "Light, dark, or the same as Windows.",
+        Choice("theme", &[("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")]),
+    ),
     row(0, "Appearance", icons::FLIP, "Animations", "Menus and pages move softly.", Switch("animations")),
-    row(0, "Appearance", icons::SLIDERS, "Bar with the tools", "Over pictures and videos.", Choice("bar", &[("rests", "Hides by itself"), ("always", "Always there")])),
+    row(
+        0,
+        "Appearance",
+        icons::SLIDERS,
+        "Bar with the tools",
+        "Over pictures and videos.",
+        Choice("bar", &[("rests", "Hides by itself"), ("always", "Always there")]),
+    ),
     row(0, "Files", icons::REPEAT, "Go around", "After the last file comes the first one again.", Switch("around")),
-    row(0, "Files", icons::DELETE, "Ask before deleting", "Files go to the Recycle Bin either way.", Switch("ask-delete")),
-    row(0, "Back up and reset", icons::SAVE, "Save your settings", "One small file for another PC, or for later.", Button("Save", Does::Backup)),
-    row(0, "Back up and reset", icons::FOLDER, "Load your settings", "Takes the place of what is set now.", Button("Load", Does::Restore)),
-    row(0, "Back up and reset", icons::RESET, "Reset", "Sets everything back to how it was at the start.", Button("Reset", Does::Reset)),
-    row(1, "Opening", icons::FIT, "Size", "How large a picture is when it opens.", Choice("zoom", &[("fit", "Fits the window"), ("actual", "Full size")])),
-    row(1, "Opening", icons::PIN, "Keep the size", "The next picture opens at the same size and place.", Switch("keep-zoom")),
-    row(1, "Looking", icons::MOUSE, "Mouse wheel", "Hold Ctrl for the other one.", Choice("wheel", &[("zoom", "Larger and smaller"), ("next", "Next and previous")])),
-    row(1, "Looking", icons::PICTURE, "Sharp points", "Small pictures stay sharp when they are made very large.", Switch("sharp")),
+    row(
+        0,
+        "Files",
+        icons::DELETE,
+        "Ask before deleting",
+        "Files go to the Recycle Bin either way.",
+        Switch("ask-delete"),
+    ),
+    row(
+        0,
+        "Back up and reset",
+        icons::SAVE,
+        "Save your settings",
+        "One small file for another PC, or for later.",
+        Button("Save", Does::Backup),
+    ),
+    row(
+        0,
+        "Back up and reset",
+        icons::FOLDER,
+        "Load your settings",
+        "Takes the place of what is set now.",
+        Button("Load", Does::Restore),
+    ),
+    row(
+        0,
+        "Back up and reset",
+        icons::RESET,
+        "Reset",
+        "Sets everything back to how it was at the start.",
+        Button("Reset", Does::Reset),
+    ),
+    row(
+        1,
+        "Opening",
+        icons::FIT,
+        "Size",
+        "How large a picture is when it opens.",
+        Choice("zoom", &[("fit", "Fits the window"), ("actual", "Full size")]),
+    ),
+    row(
+        1,
+        "Opening",
+        icons::PIN,
+        "Keep the size",
+        "The next picture opens at the same size and place.",
+        Switch("keep-zoom"),
+    ),
+    row(
+        1,
+        "Looking",
+        icons::MOUSE,
+        "Mouse wheel",
+        "Hold Ctrl for the other one.",
+        Choice("wheel", &[("zoom", "Larger and smaller"), ("next", "Next and previous")]),
+    ),
+    row(
+        1,
+        "Looking",
+        icons::PICTURE,
+        "Sharp points",
+        "Small pictures stay sharp when they are made very large.",
+        Switch("sharp"),
+    ),
     row(1, "Looking", icons::TABLE, "Checkers", "Show where a picture is see-through.", Switch("checkers")),
-    row(1, "Slides", icons::CLOCK, "Time for each picture", "Press S or F5 to start.", Choice("slide-seconds", &[("2", "2 seconds"), ("4", "4 seconds"), ("7", "7 seconds"), ("10", "10 seconds"), ("20", "20 seconds")])),
-    row(2, "Playing", icons::PLAY, "Go on where you stopped", "Long videos start where you left them.", Switch("remember")),
+    row(
+        1,
+        "Slides",
+        icons::CLOCK,
+        "Time for each picture",
+        "Press S or F5 to start.",
+        Choice(
+            "slide-seconds",
+            &[("2", "2 seconds"), ("4", "4 seconds"), ("7", "7 seconds"), ("10", "10 seconds"), ("20", "20 seconds")],
+        ),
+    ),
+    row(
+        2,
+        "Playing",
+        icons::PLAY,
+        "Go on where you stopped",
+        "Long videos start where you left them.",
+        Switch("remember"),
+    ),
     row(2, "Playing", icons::REPEAT, "Repeat", "Start again at the end.", Switch("repeat")),
     row(2, "Playing", icons::CAPTIONS, "Subtitles", "Show them when a video has some.", Switch("subtitles")),
-    row(2, "Control", icons::KEYBOARD, "Left and right keys", "What they do in a video.", Choice("video-arrows", &[("seek", "Skip 5 seconds"), ("next", "Next and previous")])),
-    row(2, "Control", icons::SPEED, "Use the graphics card", "Turn this off if videos look broken.", Switch("hardware")),
-    row(3, "Text", icons::FONT, "Text size", "Also for documents and tables.", Choice("text-size", &[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18"), ("20", "20"), ("24", "24")])),
+    row(
+        2,
+        "Control",
+        icons::KEYBOARD,
+        "Left and right keys",
+        "What they do in a video.",
+        Choice("video-arrows", &[("seek", "Skip 5 seconds"), ("next", "Next and previous")]),
+    ),
+    row(
+        2,
+        "Control",
+        icons::SPEED,
+        "Use the graphics card",
+        "Turn this off if videos look broken.",
+        Switch("hardware"),
+    ),
+    row(
+        3,
+        "Text",
+        icons::FONT,
+        "Text size",
+        "Also for documents and tables.",
+        Choice("text-size", &[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18"), ("20", "20"), ("24", "24")]),
+    ),
     row(3, "Text", icons::WRAP, "Wrap long lines", "Nothing goes past the edge of the window.", Switch("wrap")),
     row(3, "Text", icons::TABLE, "Line numbers", "At the left of text and code.", Switch("numbers")),
     key("Everywhere", "Next and previous file", "Right, Left"),
@@ -126,13 +255,55 @@ const ROWS: &[Row] = &[
     key("Videos and sounds", "Subtitles", "C"),
     key("PDFs", "Next and previous page", "Page Down, Page Up"),
     key("PDFs", "Go to a page", "Ctrl+G"),
-    row(5, "Updates", icons::UPDATE, "Newest version", "See on GitHub what is new, and get it there.", Link(Does::Go("https://github.com/jasperdevs/odd-viewer/releases/latest"))),
-    row(5, "Help", icons::KEYBOARD, "What it opens and what it can do", "Every kind of file, every key, and every command.", Link(Does::Go("https://github.com/jasperdevs/odd-viewer/blob/main/docs/FEATURES.md"))),
-    row(5, "Links", icons::LINK, "GitHub", "The source code. Ask a question or report a bug here.", Link(Does::Go(PROJECT))),
-    row(5, "Links", icons::PACKAGE, "OddSuite", "The other apps of the family.", Link(Does::Go("https://jasperdevs.github.io/odd-suite/"))),
+    row(
+        5,
+        "Updates",
+        icons::UPDATE,
+        "Newest version",
+        "See on GitHub what is new, and get it there.",
+        Link(Does::Go("https://github.com/jasperdevs/odd-viewer/releases/latest")),
+    ),
+    row(
+        5,
+        "Help",
+        icons::KEYBOARD,
+        "What it opens and what it can do",
+        "Every kind of file, every key, and every command.",
+        Link(Does::Go("https://github.com/jasperdevs/odd-viewer/blob/main/docs/FEATURES.md")),
+    ),
+    row(
+        5,
+        "Links",
+        icons::LINK,
+        "GitHub",
+        "The source code. Ask a question or report a bug here.",
+        Link(Does::Go(PROJECT)),
+    ),
+    row(
+        5,
+        "Links",
+        icons::PACKAGE,
+        "OddSuite",
+        "The other apps of the family.",
+        Link(Does::Go("https://jasperdevs.github.io/odd-suite/")),
+    ),
     row(5, "Support", icons::HEART, "Ko-fi", "Buy the maker a coffee.", Link(Does::Go("https://ko-fi.com/T6T71X9ZAM"))),
-    row(5, "Support", icons::HEART, "PayPal", "Give any amount.", Link(Does::Go("https://www.paypal.com/paypalme/9KGFX"))),
-    row(5, "Uninstall", icons::DELETE, "Uninstall", "Opens the list of apps in Windows.", Link(Does::Go("ms-settings:appsfeatures"))),
+    row(
+        5,
+        "Support",
+        icons::HEART,
+        "PayPal",
+        "Give any amount.",
+        Link(Does::Go("https://www.paypal.com/paypalme/9KGFX")),
+    ),
+    row(
+        5,
+        "Uninstall",
+        icons::DELETE,
+        "Uninstall",
+        "Opens the list of apps in Windows.",
+        Link(Does::Go("ms-settings:appsfeatures")),
+    ),
 ];
 
 #[derive(PartialEq, Clone, Copy)]
@@ -221,7 +392,20 @@ fn make(g: Rc<Gfx>, what: What) -> Result<()> {
             What::Welcome => (w!("OddViewer"), (520.0, 560.0), WS_CAPTION | WS_SYSMENU),
         };
         let class = w!("OddViewerSettings");
-        let hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP, class, name, style, 0, 0, 800, 634, None, None, Some(instance), None)?;
+        let hwnd = CreateWindowExW(
+            WS_EX_NOREDIRECTIONBITMAP,
+            class,
+            name,
+            style,
+            0,
+            0,
+            800,
+            634,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
         window::middle(hwnd, Some(size));
         let s = Settings::load();
         let t = Theme::load(s.text("theme"));
@@ -379,16 +563,16 @@ fn draw_logo(w: u32, h: u32, ink: Option<Color>) -> Option<Pixels> {
             let part = |v: f32| (v * 255.0).round() as u8;
             let d = whole.split(" d=\"").nth(1)?.split('"').next()?;
             let c = format!("#{:02x}{:02x}{:02x}", part(c.r), part(c.g), part(c.b));
-            format!("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"92 135 840 754\"><path fill=\"{c}\" fill-rule=\"evenodd\" d=\"{d}\"/></svg>")
+            format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"92 135 840 754\"><path fill=\"{c}\" fill-rule=\"evenodd\" d=\"{d}\"/></svg>"
+            )
         }
     };
     let tree = resvg::usvg::Tree::from_str(&svg, &Default::default(), &Default::default()).ok()?;
     let mut map = Pixmap::new(w, h)?;
     let s = (w as f32 / tree.size().width()).min(h as f32 / tree.size().height());
-    let at = Transform::from_scale(s, s).post_translate(
-        (w as f32 - tree.size().width() * s) / 2.0,
-        (h as f32 - tree.size().height() * s) / 2.0,
-    );
+    let at = Transform::from_scale(s, s)
+        .post_translate((w as f32 - tree.size().width() * s) / 2.0, (h as f32 - tree.size().height() * s) / 2.0);
     resvg::render(&tree, at, &mut map.as_mut());
     let mut data = map.take();
     data.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
@@ -514,7 +698,12 @@ impl Side {
     }
 
     fn track(&self, how: TRACKMOUSEEVENT_FLAGS) {
-        let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: how, hwndTrack: self.hwnd, ..Default::default() };
+        let mut t = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: how,
+            hwndTrack: self.hwnd,
+            ..Default::default()
+        };
         unsafe {
             let _ = TrackMouseEvent(&mut t);
         }
@@ -629,7 +818,9 @@ impl Side {
                 let hwnd = self.hwnd.0 as isize;
                 // The dialog of Windows turns messages. It must not find this window at work.
                 later(move || {
-                    let Some(p) = files::ask_where_to_save(HWND(hwnd as *mut _), "OddViewer settings.json") else { return };
+                    let Some(p) = files::ask_where_to_save(HWND(hwnd as *mut _), "OddViewer settings.json") else {
+                        return;
+                    };
                     let ok = std::fs::write(&p, &text).is_ok();
                     with(|s| s.say(if ok { "Saved" } else { "Not saved. Choose another folder." }));
                 });
@@ -757,7 +948,14 @@ impl Side {
         let t = pen.t;
         let narrow = whole.w < 640.0;
         let side = if narrow { 180.0 } else { SMALLTITLE };
-        pen.p.text(pen.g, "Settings", SMALL, rect(12.0, 0.0, 200.0, TITLE_BAR), Align::Left, if self.active { t.text } else { t.muted });
+        pen.p.text(
+            pen.g,
+            "Settings",
+            SMALL,
+            rect(12.0, 0.0, 200.0, TITLE_BAR),
+            Align::Left,
+            if self.active { t.text } else { t.muted },
+        );
         // At the left: the logo, the search, the pages
         self.logo(&pen.p, rect(16.0, 42.0, 40.0, 36.0), Some(t.text));
         pen.p.text(pen.g, "OddViewer", STRONG, rect(66.0, 41.0, side - 70.0, 20.0), Align::Left, t.text);
@@ -810,12 +1008,21 @@ impl Side {
         let mut y = top;
         let looking = self.search.text.chars().count() >= 2;
         let what = self.search.text.to_lowercase();
-        pen.p.text(pen.g, if looking { "Settings found" } else { PAGES[self.page].0 }, TITLE, rect(x, y, w, 36.0), Align::Left, t.text);
+        pen.p.text(
+            pen.g,
+            if looking { "Settings found" } else { PAGES[self.page].0 },
+            TITLE,
+            rect(x, y, w, 36.0),
+            Align::Left,
+            t.text,
+        );
         y += 36.0;
         if looking {
             y += 12.0;
             let hits: Vec<usize> = (0..ROWS.len())
-                .filter(|i| ROWS[*i].title.to_lowercase().contains(&what) || ROWS[*i].text.to_lowercase().contains(&what))
+                .filter(|i| {
+                    ROWS[*i].title.to_lowercase().contains(&what) || ROWS[*i].text.to_lowercase().contains(&what)
+                })
                 .take(8)
                 .collect();
             if hits.is_empty() {
@@ -852,7 +1059,8 @@ impl Side {
                     y += 28.0;
                 }
                 let h = self.row(pen, i, r, rect(x, y, w, 0.0), area, true, asked);
-                let marked = self.mark.as_ref().is_some_and(|m| m.0 == i) || (self.jump && self.mark.is_none() && focused(pen, i));
+                let marked = self.mark.as_ref().is_some_and(|m| m.0 == i)
+                    || (self.jump && self.mark.is_none() && focused(pen, i));
                 if self.jump && marked {
                     if y < area.y + 8.0 || y + h > area.bottom() - 8.0 {
                         self.at = (self.at + y - area.y - area.h / 3.0).max(0.0);
@@ -865,7 +1073,14 @@ impl Side {
             if self.page == PAGES.len() - 1 {
                 y += 20.0;
                 self.logo(&pen.p, rect(x, y, 40.0, 36.0), Some(t.text));
-                pen.p.text(pen.g, &format!("OddViewer v{VERSION}"), STRONG, rect(x + 52.0, y - 1.0, w - 60.0, 20.0), Align::Left, t.text);
+                pen.p.text(
+                    pen.g,
+                    &format!("OddViewer v{VERSION}"),
+                    STRONG,
+                    rect(x + 52.0, y - 1.0, w - 60.0, 20.0),
+                    Align::Left,
+                    t.text,
+                );
                 let line = "Free and open source viewer for nearly every file";
                 pen.p.text(pen.g, line, SMALL, rect(x + 52.0, y + 19.0, w - 60.0, 16.0), Align::Left, t.quiet);
                 y += 36.0;
@@ -891,7 +1106,16 @@ impl Side {
 
     /// One setting. Gives back how high it is.
     #[allow(clippy::too_many_arguments)]
-    fn row(&mut self, pen: &mut Pen, i: usize, r: &Row, at: Rect, area: Rect, icon: bool, asked: &mut Option<Does>) -> f32 {
+    fn row(
+        &mut self,
+        pen: &mut Pen,
+        i: usize,
+        r: &Row,
+        at: Rect,
+        area: Rect,
+        icon: bool,
+        asked: &mut Option<Does>,
+    ) -> f32 {
         let t = pen.t;
         let (x, y, w) = (at.x, at.y, at.w);
         if let Keys(k) = &r.control {
@@ -901,7 +1125,8 @@ impl Side {
             pen.p.text(pen.g, k, TEXT, rect(x + w * 0.5, y, w * 0.5 - 16.0, 40.0), Align::Right, t.quiet);
             return 40.0;
         }
-        let words = |v: &str, all: &[(&str, &str)]| all.iter().find(|a| a.0 == v).map_or(v.to_string(), |a| a.1.to_string());
+        let words =
+            |v: &str, all: &[(&str, &str)]| all.iter().find(|a| a.0 == v).map_or(v.to_string(), |a| a.1.to_string());
         let need = match &r.control {
             Switch(_) | State(_) => 92.0,
             Choice(_, all) => all.iter().map(|a| pen.g.width(a.1, TEXT)).fold(0.0, f32::max) + 52.0,
@@ -971,7 +1196,10 @@ impl Side {
             Choice(n, all) => {
                 let now = self.s.text(n).to_string();
                 if pen.choice(&name, &words(&now, all), c, r.title) {
-                    let items = all.iter().map(|a| Item { on: a.0 == now, ..item(' ', a.1, "", Cmd::SetText(n.to_string(), a.0.to_string())) });
+                    let items = all.iter().map(|a| Item {
+                        on: a.0 == now,
+                        ..item(' ', a.1, "", Cmd::SetText(n.to_string(), a.0.to_string()))
+                    });
                     self.menu = Some(Menu::new(items.collect(), c));
                     pen.ui.again = true;
                 }
@@ -1001,7 +1229,14 @@ impl Side {
         y += pen.p.lines(pen.g, says, TEXT, rect(x, y, w, 60.0), Align::Left, t.quiet) + 20.0;
         let b = rect(x, y, w, 68.0);
         pen.p.round(b, 4.0, t.card);
-        pen.p.text(pen.g, "Offer it for your files", TEXT, rect(x + 16.0, y + 13.0, w - 130.0, 20.0), Align::Left, t.text);
+        pen.p.text(
+            pen.g,
+            "Offer it for your files",
+            TEXT,
+            rect(x + 16.0, y + 13.0, w - 130.0, 20.0),
+            Align::Left,
+            t.text,
+        );
         let says = "OddViewer is in the list behind \"Open with\".";
         pen.p.text(pen.g, says, SMALL, rect(x + 16.0, y + 35.0, w - 130.0, 16.0), Align::Left, t.quiet);
         if pen.switch("offer", self.associate, x + w - 16.0, y + 34.0, "Offer it for your files") {

@@ -206,7 +206,9 @@ impl DocumentView {
                 let mut boxes = [DWRITE_HIT_TEST_METRICS::default(); 16];
                 let mut many = 0;
                 if unsafe { t.HitTestTextRange(at, n, x, y, Some(&mut boxes), &mut many) }.is_ok() {
-                    l.links.extend(boxes[..many as usize].iter().map(|b| (rect(b.left, b.top, b.width, b.height), to.clone())));
+                    l.links.extend(
+                        boxes[..many as usize].iter().map(|b| (rect(b.left, b.top, b.width, b.height), to.clone())),
+                    );
                 }
             }
             let h = metrics(&t).height;
@@ -231,7 +233,8 @@ impl DocumentView {
                     let runs = [Run { text: mark.clone(), ..Default::default() }];
                     put(self, &mut l, &runs, font(TEXT), (x - 20.0 * z).max(0.0), 0.0, 200.0);
                 }
-                let more = !mark.is_empty() && matches!(self.blocks.get(i + 1), Some(Block::Text(_, m, _)) if !m.is_empty());
+                let more =
+                    !mark.is_empty() && matches!(self.blocks.get(i + 1), Some(Block::Text(_, m, _)) if !m.is_empty());
                 l.height = h + if more { 4.0 } else { 10.0 } * z;
             }
             Block::Quote(r) => {
@@ -248,8 +251,13 @@ impl DocumentView {
                         state = lang.read(line.as_bytes(), state, &mut parts);
                         for (a, b, k) in &parts {
                             let count = |s: Option<&str>| s.unwrap_or("").encode_utf16().count() as u32;
-                            let k = [Class::Comment, Class::String, Class::Number, Class::Keyword, Class::Name].iter().position(|c| c == k);
-                            let range = DWRITE_TEXT_RANGE { startPosition: u + count(line.get(..*a)), length: count(line.get(*a..*b)) };
+                            let k = [Class::Comment, Class::String, Class::Number, Class::Keyword, Class::Name]
+                                .iter()
+                                .position(|c| c == k);
+                            let range = DWRITE_TEXT_RANGE {
+                                startPosition: u + count(line.get(..*a)),
+                                length: count(line.get(*a..*b)),
+                            };
                             unsafe {
                                 let _ = t.SetDrawingEffect(&self.brushes[k.unwrap_or(0)], range);
                             }
@@ -295,7 +303,15 @@ impl DocumentView {
                 for (j, r) in rows.iter().enumerate() {
                     let (mut x, mut h) = (0.0, 0f32);
                     for (c, cell) in r.iter().enumerate() {
-                        h = h.max(put(self, &mut l, cell, font(TEXT), x + 12.0 * z, y + 6.0 * z, (need[c] - 20.0 * z).max(20.0)));
+                        h = h.max(put(
+                            self,
+                            &mut l,
+                            cell,
+                            font(TEXT),
+                            x + 12.0 * z,
+                            y + 6.0 * z,
+                            (need[c] - 20.0 * z).max(20.0),
+                        ));
                         x += need[c];
                     }
                     let h = h.max(21.0 * z) + 12.0 * z;
@@ -374,7 +390,8 @@ impl DocumentView {
             let half = y > top + self.heights[i] / 2.0;
             return (i, if half { self.words[i].encode_utf16().count() } else { 0 });
         }
-        let (mut tail, mut inside, mut m) = (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
+        let (mut tail, mut inside, mut m) =
+            (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
         unsafe {
             let _ = l.HitTestPoint(x - self.left() - lx, y - top - ly, &mut tail, &mut inside, &mut m);
         }
@@ -426,7 +443,8 @@ impl DocumentView {
         if let Some(p) = p {
             let props = pixel_props(D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BITMAP_OPTIONS_NONE);
             let size = D2D_SIZE_U { width: p.w, height: p.h };
-            if let Ok(b) = unsafe { st.pen.p.dc.CreateBitmap(size, Some(p.data.as_ptr() as *const _), p.w * 4, &props) } {
+            if let Ok(b) = unsafe { st.pen.p.dc.CreateBitmap(size, Some(p.data.as_ptr() as *const _), p.w * 4, &props) }
+            {
                 self.bitmaps.insert(i, b);
                 st.pen.ui.again = true;
             }
@@ -444,7 +462,9 @@ impl View for DocumentView {
             let t = st.pen.t;
             self.brushes = [t.comment, t.string, t.number, t.keyword, t.name, t.accent]
                 .into_iter()
-                .filter_map(|c| unsafe { st.pen.p.dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a }, None).ok() })
+                .filter_map(|c| unsafe {
+                    st.pen.p.dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a }, None).ok()
+                })
                 .collect();
             if self.brushes.len() < 6 {
                 return;
@@ -503,7 +523,12 @@ impl View for DocumentView {
                 let Some((l, x, ly)) = l.parts.first() else { return };
                 let mut boxes = [DWRITE_HIT_TEST_METRICS::default(); 128];
                 let mut n = 0;
-                if b > a && unsafe { l.HitTestTextRange(a as u32, (b - a) as u32, left + x, y + ly, Some(&mut boxes), &mut n) }.is_ok() {
+                if b > a
+                    && unsafe {
+                        l.HitTestTextRange(a as u32, (b - a) as u32, left + x, y + ly, Some(&mut boxes), &mut n)
+                    }
+                    .is_ok()
+                {
                     for b in &boxes[..n as usize] {
                         st.pen.p.fill(rect(b.left, b.top, b.width, b.height), c);
                     }
@@ -550,7 +575,11 @@ impl View for DocumentView {
             st.pen.ui.cursor = Cursor::Hand;
             let r = rect(st.pen.ui.x - 1.0, st.pen.ui.y - 8.0, 2.0, 16.0);
             st.pen.ui.tip = Some((r, to.chars().take(90).collect()));
-        } else if st.pen.ui.hot == 0 && st.area.has(st.pen.ui.x, st.pen.ui.y) && st.pen.ui.x > left - 24.0 && st.pen.ui.x < left + w + 24.0 {
+        } else if st.pen.ui.hot == 0
+            && st.area.has(st.pen.ui.x, st.pen.ui.y)
+            && st.pen.ui.x > left - 24.0
+            && st.pen.ui.x < left + w + 24.0
+        {
             st.pen.ui.cursor = Cursor::Text;
         }
         self.pressed_link = over;
@@ -585,7 +614,10 @@ impl View for DocumentView {
     fn bar(&mut self, st: &mut Stage) {
         let sizes = ["12", "14", "16", "18", "20", "24"]
             .iter()
-            .map(|s| Item { on: st.s.text("text-size") == *s, ..item(' ', s, "", Cmd::SetText("text-size".into(), s.to_string())) })
+            .map(|s| Item {
+                on: st.s.text("text-size") == *s,
+                ..item(' ', s, "", Cmd::SetText("text-size".into(), s.to_string()))
+            })
             .collect();
         let mut tools = vec![
             tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
@@ -593,8 +625,12 @@ impl View for DocumentView {
             Tool::Line,
             tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
         ];
-        let heads: Vec<(usize, u8)> =
-            self.blocks.iter().enumerate().filter_map(|(i, b)| if let Block::Heading(n, _) = b { Some((i, *n)) } else { None }).collect();
+        let heads: Vec<(usize, u8)> = self
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| if let Block::Heading(n, _) = b { Some((i, *n)) } else { None })
+            .collect();
         if heads.len() > 2 {
             // With hundreds of them, only the large ones.
             let most = (1..=4).rev().find(|n| heads.iter().filter(|h| h.1 <= *n).count() <= 60).unwrap_or(1);
@@ -606,7 +642,8 @@ impl View for DocumentView {
                 .take(300)
                 .map(|(j, h)| {
                     let words: String = self.words[h.0].chars().take(60).collect();
-                    let text = format!("{}{}", "    ".repeat(h.1.saturating_sub(1).min(3) as usize), words.replace('\n', " "));
+                    let text =
+                        format!("{}{}", "    ".repeat(h.1.saturating_sub(1).min(3) as usize), words.replace('\n', " "));
                     Item { on: now == Some(j), ..item(' ', &text, "", Cmd::Page(h.0 as i32)) }
                 })
                 .collect();

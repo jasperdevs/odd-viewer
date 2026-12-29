@@ -168,7 +168,9 @@ pub fn kind(path: &Path) -> Kind {
     }
     // These endings mean two things.
     let ext = ends_with(path);
-    if let Some(k) = kind_by_name(path).filter(|_| !matches!(ext.as_str(), "ts" | "mts" | "mod" | "ai" | "obj" | "raw" | "it" | "sub" | "pak3")) {
+    if let Some(k) = kind_by_name(path)
+        .filter(|_| !matches!(ext.as_str(), "ts" | "mts" | "mod" | "ai" | "obj" | "raw" | "it" | "sub" | "pak3"))
+    {
         return k;
     }
     match head(path, 4096) {
@@ -296,14 +298,19 @@ pub fn number_words(n: u64) -> String {
 
 pub fn time_words(seconds: f64) -> String {
     let s = seconds.max(0.0) as u64;
-    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// In the way the person set it up in Windows.
 pub fn date_words(t: std::time::SystemTime) -> String {
     use windows::Win32::Globalization::*;
     use windows::Win32::System::Time::*;
-    let since = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100) as u64 + 116_444_736_000_000_000;
+    let since =
+        t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100) as u64 + 116_444_736_000_000_000;
     let ft = FILETIME { dwLowDateTime: since as u32, dwHighDateTime: (since >> 32) as u32 };
     unsafe {
         let (mut utc, mut st) = (SYSTEMTIME::default(), SYSTEMTIME::default());
@@ -392,7 +399,9 @@ pub fn copy_file(path: &Path, picture: Option<(u32, u32, &[u8])>) -> bool {
         let size = (w as usize).checked_mul(h as usize)?.checked_mul(4).filter(|s| *s < 1 << 30)?;
         let mut d = Vec::with_capacity(size + 124);
         // A header of version 5, so that what is see-through stays so.
-        for v in [124u32, w, h, 1 | 32 << 16, 3, size as u32, 0, 0, 0, 0, 0xff0000, 0xff00, 0xff, 0xff000000, 0x73524742] {
+        for v in
+            [124u32, w, h, 1 | 32 << 16, 3, size as u32, 0, 0, 0, 0, 0xff0000, 0xff00, 0xff, 0xff000000, 0x73524742]
+        {
             d.extend(v.to_le_bytes());
         }
         d.resize(124, 0);
@@ -442,7 +451,11 @@ pub fn show_in_folder(path: &Path) {
 pub fn open_with(hwnd: HWND, path: &Path) {
     unsafe {
         let w = wide(path);
-        let about = OPENASINFO { pcszFile: PCWSTR(w.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION };
+        let about = OPENASINFO {
+            pcszFile: PCWSTR(w.as_ptr()),
+            pcszClass: PCWSTR::null(),
+            oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION,
+        };
         let _ = SHOpenWithDialog(Some(hwnd), &about);
     }
 }
@@ -535,7 +548,13 @@ pub fn type_words(path: &Path) -> String {
     unsafe {
         let w = wide(path);
         let mut about = SHFILEINFOW::default();
-        SHGetFileInfoW(PCWSTR(w.as_ptr()), Default::default(), Some(&mut about), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME);
+        SHGetFileInfoW(
+            PCWSTR(w.as_ptr()),
+            Default::default(),
+            Some(&mut about),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_TYPENAME,
+        );
         let n = about.szTypeName.iter().position(|c| *c == 0).unwrap_or(0);
         String::from_utf16_lossy(&about.szTypeName[..n])
     }

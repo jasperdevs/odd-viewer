@@ -154,6 +154,7 @@ impl Test {
                         ));
                     }
                 }
+                "start" => self.log.push_str(&format!("start in ms: {}\n", steps())),
                 "now" => {
                     let n = a.player().map(|p| (p.time(), p.now()));
                     if let Some((t, n)) = n {
@@ -219,4 +220,15 @@ impl Test {
         let ok = image::RgbaImage::from_raw(w, h, top).is_some_and(|i| i.save(to).is_ok());
         self.say(&format!("{} {}", if ok { "saved" } else { "NOT saved" }, to.display()));
     }
+}
+
+static STEPS: std::sync::Mutex<Vec<(&str, f32)>> = std::sync::Mutex::new(vec![]);
+
+/// Writes down how long the start took until here. The step `start` puts it into the log.
+pub fn step(name: &'static str, started: Instant) {
+    STEPS.lock().unwrap().push((name, started.elapsed().as_secs_f32() * 1000.0));
+}
+
+fn steps() -> String {
+    STEPS.lock().unwrap().iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ")
 }

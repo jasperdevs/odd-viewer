@@ -35,7 +35,8 @@ pub fn keep(hwnd: HWND, ui: &Ui) {
     let old = PAGES.lock().unwrap().insert(hwnd.0 as isize, page).map_or(0, |p| p.focus);
     unsafe {
         if old != ui.focus && UiaClientsAreListening().as_bool() {
-            let who: IRawElementProviderSimple = if ui.focus == 0 { Root(hwnd.0 as isize).into() } else { Part(hwnd.0 as isize, ui.focus).into() };
+            let who: IRawElementProviderSimple =
+                if ui.focus == 0 { Root(hwnd.0 as isize).into() } else { Part(hwnd.0 as isize, ui.focus).into() };
             let _ = UiaRaiseAutomationEvent(&who, UIA_AutomationFocusChangedEventId);
         }
     }
@@ -85,7 +86,12 @@ fn on_screen(h: isize, x: f32, y: f32, w: f32, hi: f32) -> UiaRect {
     unsafe {
         let _ = ClientToScreen(HWND(h as *mut _), &mut p);
     }
-    UiaRect { left: p.x as f64 + x as f64 * s, top: p.y as f64 + y as f64 * s, width: w as f64 * s, height: hi as f64 * s }
+    UiaRect {
+        left: p.x as f64 + x as f64 * s,
+        top: p.y as f64 + y as f64 * s,
+        width: w as f64 * s,
+        height: hi as f64 * s,
+    }
 }
 
 impl IRawElementProviderSimple_Impl for Root_Impl {
@@ -156,7 +162,11 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
     fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
         let role = self.get(|w| w.role);
         let switch = role == Some(Role::Switch);
-        if id == UIA_TogglePatternId && switch || id == UIA_InvokePatternId && !switch && !matches!(role, None | Some(Role::Text | Role::Field | Role::Slider)) {
+        if id == UIA_TogglePatternId && switch
+            || id == UIA_InvokePatternId
+                && !switch
+                && !matches!(role, None | Some(Role::Text | Role::Field | Role::Slider))
+        {
             return Part(self.0, self.1).cast_unknown();
         }
         none()
@@ -181,7 +191,9 @@ impl IRawElementProviderSimple_Impl for Part_Impl {
             ),
             UIA_IsKeyboardFocusablePropertyId => VARIANT::from(w.role != Role::Text),
             UIA_HasKeyboardFocusPropertyId => VARIANT::from(focus),
-            UIA_IsEnabledPropertyId | UIA_IsContentElementPropertyId | UIA_IsControlElementPropertyId => VARIANT::from(true),
+            UIA_IsEnabledPropertyId | UIA_IsContentElementPropertyId | UIA_IsControlElementPropertyId => {
+                VARIANT::from(true)
+            }
             _ => VARIANT::default(),
         });
         Ok(v.unwrap_or_default())

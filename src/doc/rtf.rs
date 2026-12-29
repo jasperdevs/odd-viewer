@@ -65,7 +65,10 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
                     i += 1;
                     match c {
                         b'\'' => {
-                            let h = d.get(i..i + 2).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+                            let h = d
+                                .get(i..i + 2)
+                                .and_then(|h| std::str::from_utf8(h).ok())
+                                .and_then(|h| u8::from_str_radix(h, 16).ok());
                             i = (i + 2).min(d.len());
                             if skip > 0 {
                                 skip -= 1;
@@ -111,8 +114,8 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
                 }
                 let s = stack.last_mut().unwrap();
                 match word {
-                    b"fonttbl" | b"colortbl" | b"stylesheet" | b"info" | b"pict" | b"header" | b"footer" | b"object" | b"listtable" | b"themedata"
-                    | b"datastore" | b"latentstyles" | b"generator"
+                    b"fonttbl" | b"colortbl" | b"stylesheet" | b"info" | b"pict" | b"header" | b"footer"
+                    | b"object" | b"listtable" | b"themedata" | b"datastore" | b"latentstyles" | b"generator"
                         if fresh || word == b"pict" =>
                     {
                         s.hidden = true
@@ -208,7 +211,10 @@ mod tests {
         let d = b"{\\rtf1\\ansi\\ansicpg1252{\\fonttbl{\\f0 Arial;}}{\\*\\x hidden}\\b Bold\\b0  and \\'e9 \\u8364 ?\\par two\\par}";
         let b = read(d).unwrap();
         assert_eq!(b.len(), 2);
-        assert!(matches!(&b[0], Block::Text(_, _, r) if plain(r) == "Bold and \u{e9} \u{20ac}" && r[0].style.bold), "{b:?}");
+        assert!(
+            matches!(&b[0], Block::Text(_, _, r) if plain(r) == "Bold and \u{e9} \u{20ac}" && r[0].style.bold),
+            "{b:?}"
+        );
         for cut in 0..d.len() {
             read(&d[..cut]);
         }

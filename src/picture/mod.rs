@@ -31,9 +31,7 @@ impl Pixels {
                 let a = &self.data[y * w * 4..][..w * 4];
                 let b = &self.data[(y + 1).min(h - 1) * w * 4..][..w * 4];
                 let whole = w / 2;
-                for ((o, a), b) in
-                    row.chunks_exact_mut(4).zip(a.chunks_exact(8)).zip(b.chunks_exact(8))
-                {
+                for ((o, a), b) in row.chunks_exact_mut(4).zip(a.chunks_exact(8)).zip(b.chunks_exact(8)) {
                     for c in 0..4 {
                         o[c] = ((a[c] as u16 + a[c + 4] as u16 + b[c] as u16 + b[c + 4] as u16 + 2) >> 2) as u8;
                     }

@@ -53,7 +53,8 @@ pub fn calc_size(hwnd: HWND, l: LPARAM, full: bool) -> LRESULT {
         p.rgrc[0].top = top;
         if IsZoomed(hwnd).as_bool() {
             let dpi = GetDpiForWindow(hwnd);
-            p.rgrc[0].top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            p.rgrc[0].top +=
+                GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         }
         r
     }
@@ -201,15 +202,8 @@ pub fn middle(hwnd: HWND, size: Option<(f32, f32)>) {
             None => ((rw as f32 * 0.66) as i32, (rh as f32 * 0.74) as i32),
         };
         let (w, h) = (w.min(rw), h.min(rh));
-        let _ = SetWindowPos(
-            hwnd,
-            None,
-            r.left + (rw - w) / 2,
-            r.top + (rh - h) / 2,
-            w,
-            h,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
+        let _ =
+            SetWindowPos(hwnd, None, r.left + (rw - w) / 2, r.top + (rh - h) / 2, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
     }
 }
 

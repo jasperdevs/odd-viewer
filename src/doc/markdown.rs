@@ -23,7 +23,8 @@ pub fn read(s: &str, folder: Option<&Path>) -> Vec<Block> {
         out.push(Block::Code(rest[..end].trim_end().to_string(), "yaml".into()));
         s = rest[end + 4..].trim_start_matches('-');
     }
-    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
     let (mut runs, mut style, mut link) = (Runs::default(), Style::default(), None::<String>);
     let mut lists: Vec<Option<u64>> = vec![];
     let mut mark = String::new();
@@ -175,7 +176,8 @@ pub fn notebook(s: &str) -> Option<Vec<Block>> {
         serde_json::Value::Array(a) => a.iter().filter_map(|l| l.as_str()).collect::<String>(),
         v => v.as_str().unwrap_or("").to_string(),
     };
-    let language = v["metadata"]["language_info"]["file_extension"].as_str().unwrap_or(".py").trim_start_matches('.').to_string();
+    let language =
+        v["metadata"]["language_info"]["file_extension"].as_str().unwrap_or(".py").trim_start_matches('.').to_string();
     let mut out = vec![];
     for c in v["cells"].as_array()? {
         let source = words(&c["source"]);
@@ -198,7 +200,8 @@ pub fn notebook(s: &str) -> Option<Vec<Block>> {
                 said = format!("{}: {}", o["ename"].as_str().unwrap_or(""), o["evalue"].as_str().unwrap_or(""));
             }
             if !said.trim().is_empty() {
-                let r = Run { text: said.trim_end().into(), style: Style { code: true, ..Default::default() }, link: None };
+                let r =
+                    Run { text: said.trim_end().into(), style: Style { code: true, ..Default::default() }, link: None };
                 out.push(Block::Text(1, String::new(), vec![r]));
             }
         }
@@ -212,7 +215,10 @@ mod tests {
 
     #[test]
     fn markdown() {
-        let b = read("# Hi\n\nA *b* `c`\nd\n\n- one\n  - two\n- [x] three\n\n1. a\n2. b\n\n> q\n\n```rust\nfn\n```\n\n|a|b|\n|-|-|\n|1|2|\n\n---\n", None);
+        let b = read(
+            "# Hi\n\nA *b* `c`\nd\n\n- one\n  - two\n- [x] three\n\n1. a\n2. b\n\n> q\n\n```rust\nfn\n```\n\n|a|b|\n|-|-|\n|1|2|\n\n---\n",
+            None,
+        );
         assert!(matches!(&b[0], Block::Heading(1, _)));
         assert!(matches!(&b[1], Block::Text(0, _, r) if plain(r) == "A b c d"));
         assert!(matches!(&b[2], Block::Text(1, m, _) if m == "\u{2022}"));

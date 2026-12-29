@@ -196,9 +196,23 @@ impl Stage<'_> {
     pub fn say(&mut self, title: &str, text: &str) {
         let a = self.area;
         let y = a.y + a.h * 0.42;
-        self.pen.p.text(self.pen.g, title, SUBTITLE, rect(a.x + 16.0, y - 28.0, a.w - 32.0, 28.0), Align::Center, self.pen.t.text);
+        self.pen.p.text(
+            self.pen.g,
+            title,
+            SUBTITLE,
+            rect(a.x + 16.0, y - 28.0, a.w - 32.0, 28.0),
+            Align::Center,
+            self.pen.t.text,
+        );
         let w = (a.w - 32.0).min(360.0);
-        self.pen.p.lines(self.pen.g, text, TEXT, rect(a.x + (a.w - w) / 2.0, y + 4.0, w, 100.0), Align::Center, self.pen.t.quiet);
+        self.pen.p.lines(
+            self.pen.g,
+            text,
+            TEXT,
+            rect(a.x + (a.w - w) / 2.0, y + 4.0, w, 100.0),
+            Align::Center,
+            self.pen.t.quiet,
+        );
     }
 }
 

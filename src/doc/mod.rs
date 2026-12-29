@@ -107,9 +107,11 @@ pub fn to_text(all: &[Block]) -> String {
             format!("{}{before}{gap}{}", "  ".repeat(*deep as usize), plain(r))
         }
         Block::Code(text, _) => text.trim_end().to_string(),
-        Block::Table(rows) => {
-            rows.iter().map(|r| r.iter().map(|c| plain(c)).collect::<Vec<_>>().join("\t")).collect::<Vec<_>>().join("\n")
-        }
+        Block::Table(rows) => rows
+            .iter()
+            .map(|r| r.iter().map(|c| plain(c)).collect::<Vec<_>>().join("\t"))
+            .collect::<Vec<_>>()
+            .join("\n"),
         Block::Picture(_) | Block::Line => String::new(),
     };
     all.iter().map(part).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")

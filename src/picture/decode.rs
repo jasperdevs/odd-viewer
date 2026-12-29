@@ -61,7 +61,8 @@ pub fn size_of(data: &[u8]) -> Option<(u32, u32)> {
         let turned = facts_of(data).1.is_some_and(|t| t.quarter % 2 == 1);
         return Some(if turned { (h, w) } else { (w, h) });
     }
-    let known = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    let known =
+        image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
     known.or_else(|| {
         let p = bytes(data.to_vec(), Path::new("")).ok()?;
         Some(if p.turn.quarter % 2 == 1 { (p.h, p.w) } else { (p.w, p.h) })
@@ -81,8 +82,33 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
     let ext = files::ends_with(path);
     let raw = matches!(
         ext.as_str(),
-        "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "dng" | "raf" | "orf" | "rw2" | "pef" | "srw" | "x3f"
-            | "erf" | "mrw" | "mef" | "mos" | "iiq" | "3fr" | "fff" | "rwl" | "kdc" | "dcr" | "gpr" | "raw"
+        "cr2"
+            | "cr3"
+            | "crw"
+            | "nef"
+            | "nrw"
+            | "arw"
+            | "srf"
+            | "sr2"
+            | "dng"
+            | "raf"
+            | "orf"
+            | "rw2"
+            | "pef"
+            | "srw"
+            | "x3f"
+            | "erf"
+            | "mrw"
+            | "mef"
+            | "mos"
+            | "iiq"
+            | "3fr"
+            | "fff"
+            | "rwl"
+            | "kdc"
+            | "dcr"
+            | "gpr"
+            | "raw"
     );
     let facts = facts_of(&data);
     let turned = facts.1;
@@ -213,9 +239,10 @@ fn jpeg(data: &[u8]) -> Option<Picture> {
     let profile = d.icc_profile();
     let about = d.info()?;
     let plain = SCREEN.get().is_none_or(|s| s.is_none())
-        && profile
-            .as_ref()
-            .is_none_or(|p| ColorProfile::new_from_slice(p).map_or(true, |p| is_srgb(&p) || p.color_space != moxcms::DataColorSpace::Rgb));
+        && profile.as_ref().is_none_or(|p| {
+            ColorProfile::new_from_slice(p)
+                .map_or(true, |p| is_srgb(&p) || p.color_space != moxcms::DataColorSpace::Rgb)
+        });
     let (w, h) = (about.width as u32, about.height as u32);
     if plain {
         d.set_options(options.jpeg_set_out_colorspace(ColorSpace::BGRA));
@@ -231,7 +258,8 @@ pub fn quick_look(path: &Path) -> Option<Picture> {
     let head = files::head(path, 256 * 1024).ok()?;
     let exif = exif::Reader::new().read_from_container(&mut Cursor::new(&head)).ok()?;
     let at = |t| exif.get_field(t, exif::In::THUMBNAIL)?.value.get_uint(0);
-    let (from, n) = (at(exif::Tag::JPEGInterchangeFormat)? as usize, at(exif::Tag::JPEGInterchangeFormatLength)? as usize);
+    let (from, n) =
+        (at(exif::Tag::JPEGInterchangeFormat)? as usize, at(exif::Tag::JPEGInterchangeFormatLength)? as usize);
     let mut p = jpeg(exif.buf().get(from..from + n)?)?;
     let turn = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0));
     p.turn = Turn::from_exif(turn.unwrap_or(1));
@@ -381,7 +409,9 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
     let n = bits as usize / 8;
     let size = (w as usize).checked_mul(h as usize)?.checked_mul(n)?;
     let points = d.get(128..128usize.checked_add(size)?)?;
-    let part = |v: u32, m: u32| if m == 0 { 0 } else { (((v & m) >> m.trailing_zeros()) as u64 * 255 / (m >> m.trailing_zeros()) as u64) as u8 };
+    let part = |v: u32, m: u32| {
+        if m == 0 { 0 } else { (((v & m) >> m.trailing_zeros()) as u64 * 255 / (m >> m.trailing_zeros()) as u64) as u8 }
+    };
     let mut out = Vec::with_capacity(size / n * 4);
     for p in points.chunks_exact(n) {
         let mut b = [0u8; 4];
@@ -389,7 +419,12 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
         let v = u32::from_le_bytes(b);
         let c = masks.map(|m| part(v, m));
         let gray = masks[1] == 0 && masks[2] == 0;
-        out.extend([c[0], if gray { c[0] } else { c[1] }, if gray { c[0] } else { c[2] }, if masks[3] == 0 { 255 } else { c[3] }]);
+        out.extend([
+            c[0],
+            if gray { c[0] } else { c[1] },
+            if gray { c[0] } else { c[2] },
+            if masks[3] == 0 { 255 } else { c[3] },
+        ]);
     }
     Some(finish(w, h, out, None, masks[3] == 0))
 }
@@ -569,8 +604,15 @@ fn windows_way(path: &Path, turned: bool) -> Option<Picture> {
         let about: Option<IWICPixelFormatInfo2> = make.CreateComponentInfo(&format).ok().and_then(|i| i.cast().ok());
         let see_through = about.and_then(|a| a.SupportsTransparency().ok()).is_none_or(|b| b.as_bool());
         let to = make.CreateFormatConverter().ok()?;
-        to.Initialize(&frame, &GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)
-            .ok()?;
+        to.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppRGBA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )
+        .ok()?;
         let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4).filter(|b| *b <= MOST)?;
         let mut data = vec![0u8; bytes];
         // In parts, because one call can only take so much.
@@ -613,13 +655,19 @@ type Facts = (Vec<(String, String)>, Option<Turn>);
 
 fn facts_of(data: &[u8]) -> Facts {
     use exif::{In, Tag, Value};
-    let Ok(e) = exif::Reader::new().continue_on_error(true).read_from_container(&mut Cursor::new(data)).or_else(|e| e.distill_partial_result(|_| {})) else {
+    let Ok(e) = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut Cursor::new(data))
+        .or_else(|e| e.distill_partial_result(|_| {}))
+    else {
         return (vec![], None);
     };
     let words = |t: Tag| {
         let f = e.get_field(t, In::PRIMARY)?;
         let s = match &f.value {
-            Value::Ascii(a) => a.iter().map(|a| String::from_utf8_lossy(a).trim().to_string()).collect::<Vec<_>>().join(" "),
+            Value::Ascii(a) => {
+                a.iter().map(|a| String::from_utf8_lossy(a).trim().to_string()).collect::<Vec<_>>().join(" ")
+            }
             _ => f.display_value().with_unit(&e).to_string(),
         };
         let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
@@ -635,17 +683,27 @@ fn facts_of(data: &[u8]) -> Facts {
             out.push((name.to_string(), v));
         }
     };
-    add("Taken", words(Tag::DateTimeOriginal).map(|d| {
-        // 2024:05:01 12:00:00
-        let (day, time) = d.split_once(' ').unwrap_or((&d, ""));
-        format!("{} {}", day.replace(':', "-"), time.get(..5).unwrap_or(time))
-    }));
+    add(
+        "Taken",
+        words(Tag::DateTimeOriginal).map(|d| {
+            // 2024:05:01 12:00:00
+            let (day, time) = d.split_once(' ').unwrap_or((&d, ""));
+            format!("{} {}", day.replace(':', "-"), time.get(..5).unwrap_or(time))
+        }),
+    );
     let make = words(Tag::Make).unwrap_or_default();
-    add("Camera", words(Tag::Model).map(|m| if m.starts_with(make.split(' ').next().unwrap_or("")) { m } else { format!("{make} {m}") }));
+    add(
+        "Camera",
+        words(Tag::Model)
+            .map(|m| if m.starts_with(make.split(' ').next().unwrap_or("")) { m } else { format!("{make} {m}") }),
+    );
     add("Lens", words(Tag::LensModel));
-    add("Exposure", real(Tag::ExposureTime).filter(|t| *t > 0.0).map(|t| {
-        if t < 0.4 { format!("1/{:.0} s", 1.0 / t) } else { format!("{t} s") }
-    }));
+    add(
+        "Exposure",
+        real(Tag::ExposureTime)
+            .filter(|t| *t > 0.0)
+            .map(|t| if t < 0.4 { format!("1/{:.0} s", 1.0 / t) } else { format!("{t} s") }),
+    );
     add("Aperture", real(Tag::FNumber).filter(|t| *t > 0.0).map(|t| format!("f/{t:.1}")));
     add("ISO", words(Tag::PhotographicSensitivity));
     add("Focal length", real(Tag::FocalLength).filter(|t| *t > 0.0).map(|t| format!("{t:.0} mm")));
@@ -657,7 +715,9 @@ fn facts_of(data: &[u8]) -> Facts {
         }
         _ => None,
     };
-    if let (Some(a), Some(b)) = (place(Tag::GPSLatitude, Tag::GPSLatitudeRef), place(Tag::GPSLongitude, Tag::GPSLongitudeRef)) {
+    if let (Some(a), Some(b)) =
+        (place(Tag::GPSLatitude, Tag::GPSLatitudeRef), place(Tag::GPSLongitude, Tag::GPSLongitudeRef))
+    {
         add("Place", Some(format!("{a:.5}, {b:.5}")));
     }
     let turn = e.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)).map(Turn::from_exif);

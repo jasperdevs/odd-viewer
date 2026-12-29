@@ -58,7 +58,10 @@ fn write(name: &str, text: &str) -> std::io::Result<()> {
 impl Settings {
     pub fn load() -> Settings {
         let read = |n: &str| -> serde_json::Value {
-            std::fs::read_to_string(folder().join(n)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+            std::fs::read_to_string(folder().join(n))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
         };
         let mut s = Settings::default();
         for (k, v) in read("settings.json").as_object().into_iter().flatten() {
@@ -97,8 +100,10 @@ impl Settings {
     /// Takes over a copy that was saved before. Nothing of it when it is something else.
     pub fn take_text(&mut self, text: &str) -> bool {
         let Ok(serde_json::Value::Object(all)) = serde_json::from_str(text) else { return false };
-        let good: BTreeMap<String, String> =
-            all.into_iter().filter_map(|(k, v)| Some((k.clone(), v.as_str().filter(|v| allowed(&k, v))?.to_string()))).collect();
+        let good: BTreeMap<String, String> = all
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str().filter(|v| allowed(&k, v))?.to_string())))
+            .collect();
         if good.is_empty() && text.trim() != "{}" {
             return false;
         }

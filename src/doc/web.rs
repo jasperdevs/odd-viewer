@@ -111,10 +111,22 @@ impl Maker<'_> {
                 for r in all {
                     let mut row = vec![];
                     for c in r.kids.iter().filter(|c| c.name == "td" || c.name == "th") {
-                        let mut m = Maker { out: vec![], runs: Runs::default(), picture: self.picture, depth: 0, mark: String::new(), quote: false };
+                        let mut m = Maker {
+                            out: vec![],
+                            runs: Runs::default(),
+                            picture: self.picture,
+                            depth: 0,
+                            mark: String::new(),
+                            quote: false,
+                        };
                         m.walk(c, Style { bold: c.name == "th", ..Default::default() }, None);
                         m.end();
-                        row.push(m.out.into_iter().flat_map(|b| if let Block::Text(_, _, r) = b { r } else { vec![] }).collect());
+                        row.push(
+                            m.out
+                                .into_iter()
+                                .flat_map(|b| if let Block::Text(_, _, r) = b { r } else { vec![] })
+                                .collect(),
+                        );
                     }
                     if !row.is_empty() {
                         rows.push(row);
@@ -122,8 +134,8 @@ impl Maker<'_> {
                 }
                 return self.out.push(Block::Table(rows));
             }
-            "p" | "div" | "section" | "article" | "li" | "tr" | "td" | "header" | "footer" | "figure" | "figcaption" | "dt" | "dd" | "center"
-            | "table" | "main" | "aside" | "nav" => {
+            "p" | "div" | "section" | "article" | "li" | "tr" | "td" | "header" | "footer" | "figure"
+            | "figcaption" | "dt" | "dd" | "center" | "table" | "main" | "aside" | "nav" => {
                 self.end();
                 self.walk(k, style, link);
                 return self.end();
@@ -209,7 +221,9 @@ pub fn epub(data: &[u8]) -> Option<Vec<Block>> {
     book.all("itemref", &mut order);
     let mut out = vec![];
     for r in order {
-        let Some(href) = items.iter().find(|i| i.attr("id") == r.attr("idref")).and_then(|i| i.attr("href")) else { continue };
+        let Some(href) = items.iter().find(|i| i.attr("id") == r.attr("idref")).and_then(|i| i.attr("href")) else {
+            continue;
+        };
         let name = tidy(&format!("{base}/{}", unpercent(href)));
         let folder = name.rsplit_once('/').map_or("", |b| b.0).to_string();
         let Some(page) = text(&z, &name) else { continue };
@@ -228,7 +242,10 @@ mod tests {
 
     #[test]
     fn a_page() {
-        let b = blocks("<h1>A</h1><p>one <b>two</b>\n three<ul><li>x<li>y</ul><table><tr><th>1<td>2</table><pre>a\n b</pre>", &|_| None);
+        let b = blocks(
+            "<h1>A</h1><p>one <b>two</b>\n three<ul><li>x<li>y</ul><table><tr><th>1<td>2</table><pre>a\n b</pre>",
+            &|_| None,
+        );
         assert_eq!(b.len(), 6, "{b:?}");
         assert!(matches!(&b[0], Block::Heading(1, r) if plain(r) == "A"));
         assert!(matches!(&b[1], Block::Text(0, _, r) if plain(r) == "one two three"));

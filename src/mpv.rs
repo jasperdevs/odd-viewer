@@ -222,7 +222,14 @@ impl Player {
         let number = self.number.fetch_add(1, Ordering::SeqCst) + 1;
         {
             let mut n = self.now.lock().unwrap();
-            *n = Now { volume: n.volume, muted: n.muted, speed: n.speed, repeat: n.repeat, number, ..Default::default() };
+            *n = Now {
+                volume: n.volume,
+                muted: n.muted,
+                speed: n.speed,
+                repeat: n.repeat,
+                number,
+                ..Default::default()
+            };
         }
         self.time.store(start.to_bits(), Ordering::Relaxed);
         // The long way of writing a path also takes those over 260 letters.
@@ -252,17 +259,13 @@ impl Player {
     }
 
     pub fn set_number(&self, name: &str, mut v: f64) {
-        unsafe {
-            (lib().unwrap().set_property_async)(self.h, 0, c(name).as_ptr(), DOUBLE, &mut v as *mut _ as *mut _)
-        };
+        unsafe { (lib().unwrap().set_property_async)(self.h, 0, c(name).as_ptr(), DOUBLE, &mut v as *mut _ as *mut _) };
     }
 
     pub fn set_text(&self, name: &str, v: &str) {
         let v = c(v);
         let mut p = v.as_ptr();
-        unsafe {
-            (lib().unwrap().set_property_async)(self.h, 0, c(name).as_ptr(), STRING, &mut p as *mut _ as *mut _)
-        };
+        unsafe { (lib().unwrap().set_property_async)(self.h, 0, c(name).as_ptr(), STRING, &mut p as *mut _ as *mut _) };
     }
 
     pub fn resize(&self, w: u32, h: u32) {

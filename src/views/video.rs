@@ -154,7 +154,14 @@ impl VideoView {
         let t = self.time().min(long);
         let quiet = st.pen.t.text;
         st.pen.p.text(st.pen.g, &time_words(t), SMALL, rect(r.x, r.y, hour, r.h), Align::Center, quiet);
-        st.pen.p.text(st.pen.g, &time_words(self.now.length), SMALL, rect(r.right() - hour, r.y, hour, r.h), Align::Center, quiet);
+        st.pen.p.text(
+            st.pen.g,
+            &time_words(self.now.length),
+            SMALL,
+            rect(r.right() - hour, r.y, hour, r.h),
+            Align::Center,
+            quiet,
+        );
         let line = rect(r.x + hour + 6.0, r.y, r.w - 2.0 * hour - 12.0, r.h);
         if line.w < 30.0 {
             return;
@@ -224,7 +231,12 @@ impl VideoView {
             }
         }
         let w = st.pen.g.width(&time_words(at), SMALL) + 16.0;
-        let b = rect((x - w / 2.0).round(), (top - 2.0 - if self.preview_bitmap.is_some() { 0.0 } else { 24.0 }).round(), w, 24.0);
+        let b = rect(
+            (x - w / 2.0).round(),
+            (top - 2.0 - if self.preview_bitmap.is_some() { 0.0 } else { 24.0 }).round(),
+            w,
+            24.0,
+        );
         st.pen.p.round(b, 4.0, st.pen.t.popup);
         st.pen.p.text(st.pen.g, &time_words(at), SMALL, b, Align::Center, st.pen.t.text);
     }
@@ -254,7 +266,9 @@ impl View for VideoView {
         if self.kind == Kind::Audio {
             let a = st.area;
             let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let title = if self.now.title.is_empty() || self.now.title == *self.path.file_name().unwrap_or_default().to_string_lossy() {
+            let title = if self.now.title.is_empty()
+                || self.now.title == *self.path.file_name().unwrap_or_default().to_string_lossy()
+            {
                 name
             } else {
                 self.now.title.clone()
@@ -389,10 +403,8 @@ impl View for VideoView {
             && self.zoom > 0.0
         {
             let big = 2f64.powf(self.zoom);
-            self.pan = (
-                p.0 + (x - gx) as f64 / self.room.0 as f64 / big,
-                p.1 + (y - gy) as f64 / self.room.1 as f64 / big,
-            );
+            self.pan =
+                (p.0 + (x - gx) as f64 / self.room.0 as f64 / big, p.1 + (y - gy) as f64 / self.room.1 as f64 / big);
             self.apply_zoom();
         }
     }
@@ -468,7 +480,9 @@ impl View for VideoView {
                     self.tell("No subtitles".into());
                 } else {
                     let next = subs.iter().position(|t| t.on).map_or(0, |i| i + 1);
-                    let (id, words) = subs.get(next).map_or(("no".into(), "No subtitles".into()), |t| (t.id.to_string(), t.name.clone()));
+                    let (id, words) = subs
+                        .get(next)
+                        .map_or(("no".into(), "No subtitles".into()), |t| (t.id.to_string(), t.name.clone()));
                     self.player.set_text("sid", &id);
                     self.tell(words);
                 }
@@ -538,9 +552,19 @@ impl View for VideoView {
         }
         add("Length", time_words(n.length));
         if n.picture && n.frames > 0.0 {
-            add("Pictures per second", format!("{:.2}", n.frames).trim_end_matches('0').trim_end_matches('.').to_string());
+            add(
+                "Pictures per second",
+                format!("{:.2}", n.frames).trim_end_matches('0').trim_end_matches('.').to_string(),
+            );
         }
-        add("Title", if n.title == self.path.file_name().unwrap_or_default().to_string_lossy() { String::new() } else { n.title });
+        add(
+            "Title",
+            if n.title == self.path.file_name().unwrap_or_default().to_string_lossy() {
+                String::new()
+            } else {
+                n.title
+            },
+        );
         add("Artist", n.artist);
         add("Album", n.album);
         if n.picture {
@@ -548,7 +572,10 @@ impl View for VideoView {
         }
         add("Sound", n.audio_codec);
         if n.picture {
-            add("Decoded by", if n.hardware.is_empty() || n.hardware == "no" { "Processor".into() } else { "Graphics card".into() });
+            add(
+                "Decoded by",
+                if n.hardware.is_empty() || n.hardware == "no" { "Processor".into() } else { "Graphics card".into() },
+            );
         }
         f
     }
@@ -558,7 +585,8 @@ impl View for VideoView {
             return Some(0.05);
         }
         // Only as often as the line really moves.
-        (self.playing() && self.now.length > 0.0).then(|| (self.now.length / 800.0 / self.now.speed.max(0.1)).clamp(0.03, 0.25))
+        (self.playing() && self.now.length > 0.0)
+            .then(|| (self.now.length / 800.0 / self.now.speed.max(0.1)).clamp(0.03, 0.25))
     }
 
     fn is_dark(&self) -> bool {

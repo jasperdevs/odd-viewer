@@ -29,7 +29,10 @@ fn unquote(d: &[u8], head: bool) -> Vec<u8> {
     let mut i = 0;
     while i < d.len() {
         if d[i] == b'=' {
-            let hex = d.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+            let hex = d
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
             if let Some(h) = hex {
                 out.push(h);
                 i += 3;
@@ -109,7 +112,9 @@ fn part(d: &[u8], f: &mut Found, deep: u8) -> Vec<(String, String)> {
         _ => body.to_vec(),
     };
     let with = get("content-disposition");
-    if let Some(n) = field(&with, "filename").or(field(&kind, "name")).filter(|_| with.to_lowercase().starts_with("attachment")) {
+    if let Some(n) =
+        field(&with, "filename").or(field(&kind, "name")).filter(|_| with.to_lowercase().starts_with("attachment"))
+    {
         f.files.push(words(&n));
     } else if small.starts_with("image/") {
         f.pictures.push((get("content-id").trim_matches(['<', '>']).to_string(), raw));
@@ -126,7 +131,8 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
     let heads = part(d, &mut f, 0);
     let get = |n: &str| heads.iter().find(|h| h.0 == n).map(|h| words(&h.1));
     let run = |t: &str| vec![Run { text: t.into(), ..Default::default() }];
-    let mut out = vec![Block::Heading(1, run(&get("subject").filter(|s| !s.is_empty()).unwrap_or("No subject".into())))];
+    let mut out =
+        vec![Block::Heading(1, run(&get("subject").filter(|s| !s.is_empty()).unwrap_or("No subject".into())))];
     let mut about = vec![];
     for (n, w) in [("from", "From"), ("to", "To"), ("cc", "Copy"), ("date", "Date")] {
         if let Some(v) = get(n) {
@@ -148,7 +154,12 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
         };
         out.extend(web::blocks(&w, &picture));
     } else if let Some(t) = f.text {
-        out.extend(t.replace('\r', "").split("\n\n").filter(|p| !p.trim().is_empty()).map(|p| Block::Text(0, String::new(), run(p.trim_end()))));
+        out.extend(
+            t.replace('\r', "")
+                .split("\n\n")
+                .filter(|p| !p.trim().is_empty())
+                .map(|p| Block::Text(0, String::new(), run(p.trim_end()))),
+        );
     }
     Some(out)
 }

@@ -117,7 +117,9 @@ impl GridView {
                 if i % 1000 == 0 && search.load(Ordering::SeqCst) != turn {
                     return;
                 }
-                found.extend(s.row(i).iter().enumerate().filter(|(_, c)| c.to_lowercase().contains(&what)).map(|(c, _)| (i, c)));
+                found.extend(
+                    s.row(i).iter().enumerate().filter(|(_, c)| c.to_lowercase().contains(&what)).map(|(c, _)| (i, c)),
+                );
                 if found.len() > 100_000 {
                     break;
                 }
@@ -225,7 +227,10 @@ impl View for GridView {
             }
             let row = self.sheet().row(i);
             if (i - first) % 2 == 1 {
-                st.pen.p.fill(rect(a.x + self.side, y, (all - self.left).min(a.w - self.side), self.row), t.control.alpha(0.6));
+                st.pen.p.fill(
+                    rect(a.x + self.side, y, (all - self.left).min(a.w - self.side), self.row),
+                    t.control.alpha(0.6),
+                );
             }
             for (c, x, w) in &shown {
                 let r = rect(*x, y, *w, self.row);
@@ -257,7 +262,14 @@ impl View for GridView {
         for (c, x, w) in &shown {
             let r = rect(*x, a.y, *w, self.head).inset2(PAD, 0.0);
             match names.get(*c) {
-                Some(n) => st.pen.p.text(st.pen.g, n.lines().next().unwrap_or(""), Font { weight: 600, ..font }, r, Align::Left, t.text),
+                Some(n) => st.pen.p.text(
+                    st.pen.g,
+                    n.lines().next().unwrap_or(""),
+                    Font { weight: 600, ..font },
+                    r,
+                    Align::Left,
+                    t.text,
+                ),
                 None => st.pen.p.text(st.pen.g, &letters(*c), small, r, Align::Left, t.quiet),
             }
         }
@@ -293,7 +305,11 @@ impl View for GridView {
             tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
         ];
         if self.sheets.len() > 1 {
-            let items = self.sheets.iter().enumerate().map(|(i, s)| Item { on: i == self.now, ..item(' ', &s.0, "", Cmd::Sheet(i)) });
+            let items = self
+                .sheets
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Item { on: i == self.now, ..item(' ', &s.0, "", Cmd::Sheet(i)) });
             let text: String = self.sheets[self.now].0.chars().take(24).collect();
             let width = st.pen.g.width(&text, SMALL) + 24.0;
             tools.push(Tool::Words { text, width, name: "Sheet", cmd: Cmd::Menu(items.collect(), Rect::default()) });

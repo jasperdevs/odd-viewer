@@ -55,7 +55,13 @@ impl Word<'_> {
                         if on(p, "vanish") {
                             continue;
                         }
-                        s = Style { bold: on(p, "b"), italic: on(p, "i"), strike: on(p, "strike"), under: on(p, "u"), code: false };
+                        s = Style {
+                            bold: on(p, "b"),
+                            italic: on(p, "i"),
+                            strike: on(p, "strike"),
+                            under: on(p, "u"),
+                            code: false,
+                        };
                     }
                     for t in &k.kids {
                         match t.name.as_str() {
@@ -104,7 +110,8 @@ impl Word<'_> {
         }
         let r = runs.take();
         let style = props.and_then(|p| p.kid("pStyle")).and_then(|s| s.attr("val")).unwrap_or("");
-        let outline = props.and_then(|p| p.kid("outlineLvl")).and_then(|l| l.attr("val")).and_then(|v| v.parse::<u8>().ok());
+        let outline =
+            props.and_then(|p| p.kid("outlineLvl")).and_then(|l| l.attr("val")).and_then(|v| v.parse::<u8>().ok());
         if let Some(l) = self.headings.get(style).copied().or(outline.filter(|l| *l < 9).map(|l| l + 1)) {
             return self.out.push(Block::Heading(l.min(4), r));
         }
@@ -192,7 +199,11 @@ pub fn docx(data: &[u8]) -> Option<Vec<Block>> {
         s.all("style", &mut all);
         for s in all {
             let name = s.kid("name").and_then(|n| n.attr("val")).unwrap_or("").to_lowercase();
-            let level = if name == "title" { Some(1) } else { name.strip_prefix("heading ").and_then(|n| n.parse::<u8>().ok()) };
+            let level = if name == "title" {
+                Some(1)
+            } else {
+                name.strip_prefix("heading ").and_then(|n| n.parse::<u8>().ok())
+            };
             if let (Some(l), Some(id)) = (level, s.attr("styleId")) {
                 headings.insert(id.to_string(), l);
             }
@@ -298,7 +309,10 @@ impl Slide<'_> {
                     "r" | "fld" => {
                         let props = r.kid("rPr");
                         let is = |n: &str| props.and_then(|p| p.attr(n)).is_some_and(|v| v == "1" || v == "true");
-                        let link = props.and_then(|p| p.kid("hlinkClick")).and_then(|h| h.attr("id")).and_then(|i| self.links.get(i));
+                        let link = props
+                            .and_then(|p| p.kid("hlinkClick"))
+                            .and_then(|h| h.attr("id"))
+                            .and_then(|i| self.links.get(i));
                         let s = Style { bold: is("b"), italic: is("i"), ..Default::default() };
                         runs.add(&r.kid("t").map(|t| t.words()).unwrap_or_default(), s, link.map(|l| l.as_str()));
                     }
@@ -388,7 +402,11 @@ impl Open<'_> {
                     }
                     let level = k.attr("outline-level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(1).clamp(1, 4);
                     let mark = if depth > 0 { "\u{2022}" } else { "" };
-                    let b = if k.name == "h" { Block::Heading(level, runs.take()) } else { Block::Text(depth, mark.into(), runs.take()) };
+                    let b = if k.name == "h" {
+                        Block::Heading(level, runs.take())
+                    } else {
+                        Block::Text(depth, mark.into(), runs.take())
+                    };
                     self.out.insert(at, b);
                 }
                 "list" => {

@@ -146,7 +146,10 @@ fn go(words: &[String]) -> Result<i32, Wrong> {
     let names = || COMMANDS.iter().map(|c| c.name);
     let Some(c) = COMMANDS.iter().find(|c| c.name == first) else {
         if first.starts_with('-') {
-            return Err(Wrong(format!("There is no option {first}.{}", near(first, ["--help", "--version"].into_iter())), None));
+            return Err(Wrong(
+                format!("There is no option {first}.{}", near(first, ["--help", "--version"].into_iter())),
+                None,
+            ));
         }
         // One main job may do without a verb.
         if Path::new(first).exists() || first.contains(['*', '\\', '/', '.']) {
@@ -238,12 +241,17 @@ fn trouble(p: &Path, json: bool, (short, why): Trouble) -> i32 {
 }
 
 /// One file that doesn't work never stops the others.
-fn each(all: &[PathBuf], json: bool, f: impl Fn(&Path) -> Result<(Value, String), Trouble> + std::panic::RefUnwindSafe) -> i32 {
+fn each(
+    all: &[PathBuf],
+    json: bool,
+    f: impl Fn(&Path) -> Result<(Value, String), Trouble> + std::panic::RefUnwindSafe,
+) -> i32 {
     std::panic::set_hook(Box::new(|_| {}));
     let mut code = 0;
     for p in all {
         let r = there(p).and_then(|_| {
-            std::panic::catch_unwind(|| f(p)).unwrap_or_else(|_| Err(("damaged", crate::picture::decode::DAMAGED.into())))
+            std::panic::catch_unwind(|| f(p))
+                .unwrap_or_else(|_| Err(("damaged", crate::picture::decode::DAMAGED.into())))
         });
         match r {
             Ok((v, t)) => say(&if json { v.to_string() } else { t }),
@@ -286,7 +294,10 @@ fn files_of(words: &[String]) -> Result<Vec<PathBuf>, Wrong> {
             .into_iter()
             .flatten()
             .flatten()
-            .filter(|e| e.path().is_file() && fits(&e.file_name().to_string_lossy().to_lowercase().chars().collect::<Vec<_>>(), &mask))
+            .filter(|e| {
+                e.path().is_file()
+                    && fits(&e.file_name().to_string_lossy().to_lowercase().chars().collect::<Vec<_>>(), &mask)
+            })
             .map(|e| std::path::absolute(e.path()).unwrap_or(e.path()))
             .collect();
         some.sort_by(|a, b| files::natural(a.as_os_str(), b.as_os_str()));
@@ -363,7 +374,9 @@ fn info(p: &Path) -> Result<Value, Trouble> {
                         Ok(p) if p.turn.quarter % 2 == 1 => (p.h, p.w),
                         Ok(p) => (p.w, p.h),
                         // The video part knows some more kinds.
-                        Err(T::Unknown) => crate::preview::about(p).map(|a| (a.0, a.1)).ok_or_else(|| damaged(crate::picture::decode::DAMAGED.into()))?,
+                        Err(T::Unknown) => crate::preview::about(p)
+                            .map(|a| (a.0, a.1))
+                            .ok_or_else(|| damaged(crate::picture::decode::DAMAGED.into()))?,
                         Err(T::File(w)) => return Err(damaged(w)),
                         Err(T::TooLarge) => return Err(damaged("The picture is too large to open.".into())),
                     }
@@ -390,7 +403,9 @@ fn info(p: &Path) -> Result<Value, Trouble> {
             let t = crate::table::read(p).map_err(damaged)?;
             (v["rows"], v["columns"]) = (t[0].1.height().into(), t[0].1.width().into());
         }
-        Kind::Archive => v["files"] = crate::archive::list(p).map_err(damaged)?.iter().filter(|e| !e.folder).count().into(),
+        Kind::Archive => {
+            v["files"] = crate::archive::list(p).map_err(damaged)?.iter().filter(|e| !e.folder).count().into()
+        }
         _ => {}
     }
     Ok(v)
@@ -410,7 +425,8 @@ fn text(p: &Path) -> Result<String, Trouble> {
         Kind::Document => Ok(crate::doc::to_text(&crate::doc::read(p).map_err(damaged)?)),
         Kind::Table => {
             let all = crate::table::read(p).map_err(damaged)?;
-            let sheet = |s: &crate::table::Sheet| (0..s.height()).map(|i| s.row(i).join("\t")).collect::<Vec<_>>().join("\n");
+            let sheet =
+                |s: &crate::table::Sheet| (0..s.height()).map(|i| s.row(i).join("\t")).collect::<Vec<_>>().join("\n");
             Ok(all.iter().map(|s| sheet(&s.1)).collect::<Vec<_>>().join("\n\n"))
         }
         Kind::Text => {
@@ -425,7 +441,9 @@ fn settings(words: &[String], json: bool) -> Result<i32, Wrong> {
     // How the window was left is nothing to set.
     let all = || ALL.iter().filter(|a| !matches!(a.0, "window" | "welcomed"));
     let mut s = Settings::load();
-    let show = |n: &str, v: &str| say(&if json { json!({ "name": n, "value": v }).to_string() } else { format!("{n:<14} {v}") });
+    let show = |n: &str, v: &str| {
+        say(&if json { json!({ "name": n, "value": v }).to_string() } else { format!("{n:<14} {v}") })
+    };
     let Some(name) = words.first() else {
         all().for_each(|a| show(a.0, s.text(a.0)));
         return Ok(0);
@@ -434,10 +452,15 @@ fn settings(words: &[String], json: bool) -> Result<i32, Wrong> {
         return Err(Wrong(format!("There is no setting {name}.{}", near(name, all().map(|a| a.0))), Some("settings")));
     };
     let Some(value) = words.get(1) else {
-        if json { show(a.0, s.text(a.0)) } else { say(s.text(a.0)) }
+        if json {
+            show(a.0, s.text(a.0))
+        } else {
+            say(s.text(a.0))
+        }
         return Ok(0);
     };
-    let good = if a.0 == "volume" { value.parse::<u8>().is_ok_and(|v| v <= 100) } else { a.2.contains(&value.as_str()) };
+    let good =
+        if a.0 == "volume" { value.parse::<u8>().is_ok_and(|v| v <= 100) } else { a.2.contains(&value.as_str()) };
     if !good || words.len() > 2 {
         let can = if a.0 == "volume" { "a number from 0 to 100".to_string() } else { a.2.join(", ") };
         return Err(Wrong(format!("{name} can be: {can}."), Some("settings")));
@@ -462,7 +485,12 @@ fn completions(shell: &str) -> Result<i32, Wrong> {
         "fish" => format!(
             "complete -c oddviewer -n __fish_use_subcommand -a '{names}'\ncomplete -c oddviewer -f -n '__fish_seen_subcommand_from settings' -a '{sets}'"
         ),
-        s => return Err(Wrong(format!("There are completions for powershell, bash, zsh, and fish, but not for {s}."), Some("completions"))),
+        s => {
+            return Err(Wrong(
+                format!("There are completions for powershell, bash, zsh, and fish, but not for {s}."),
+                Some("completions"),
+            ));
+        }
     });
     Ok(0)
 }
@@ -504,7 +532,8 @@ fn help_of(c: &Command) -> String {
 /// The page docs/FEATURES.md: what the window can do, and beside it the command that does the same.
 #[cfg(test)]
 fn features() -> String {
-    let mut s = "# What OddViewer opens and does\n\nMade from the program itself. Change the source, not this page.\n".to_string();
+    let mut s = "# What OddViewer opens and does\n\nMade from the program itself. Change the source, not this page.\n"
+        .to_string();
     s += "\n## Files\n\nIt looks into a file before it believes the name. A file it does not know is shown as text, or byte by byte.\n\n";
     s += "| Kind | Endings |\n|---|---|\n";
     for (k, all) in files::all_endings() {
@@ -526,7 +555,8 @@ fn features() -> String {
 /// The page docs/COMMANDS.md.
 #[cfg(test)]
 fn page() -> String {
-    let mut s = "# Commands\n\nMade from the program itself. Change `src/terminal.rs`, not this page.\n\n```\n".to_string();
+    let mut s =
+        "# Commands\n\nMade from the program itself. Change `src/terminal.rs`, not this page.\n\n```\n".to_string();
     s += &help();
     s += "\n```\n";
     for c in COMMANDS {
