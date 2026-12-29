@@ -1,0 +1,579 @@
+//! A video or a sound. The picture itself is drawn by the player, under the window. Here is only what lies over it.
+
+use crate::files::{Kind, time_words};
+use crate::gfx::*;
+use crate::mpv::{Now, Player};
+use crate::settings::Settings;
+use crate::theme::*;
+use crate::ui::*;
+use crate::view::*;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+use windows::Win32::Foundation::HWND;
+
+pub struct VideoView {
+    pub player: Rc<Player>,
+    path: PathBuf,
+    kind: Kind,
+    now: Now,
+    number: u64,
+    /// Where the hand is on the line, until the player is there too.
+    wanted: Option<(f64, Instant)>,
+    dragging: bool,
+    was_playing: bool,
+    last_jump: Instant,
+    zoom: f64,
+    pan: (f64, f64),
+    grab: Option<(f32, f32, (f64, f64))>,
+    room: (f32, f32),
+    turn: i32,
+    shown: Option<(String, Instant)>,
+    preview: Option<crate::preview::Preview>,
+    preview_bitmap: Option<(f64, windows::Win32::Graphics::Direct2D::ID2D1Bitmap1)>,
+    remember: bool,
+    subtitles_off: bool,
+    words_up: bool,
+}
+
+const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
+
+impl VideoView {
+    pub fn new(player: Rc<Player>, path: &Path, kind: Kind, s: &Settings) -> VideoView {
+        let start = if s.yes("remember") { s.place_of(path) } else { 0.0 };
+        player.set_text("vid", "auto");
+        player.set_text("sid", if s.yes("subtitles") { "auto" } else { "no" });
+        player.set_text("aid", "auto");
+        player.set_number("video-zoom", 0.0);
+        player.set_number("video-pan-x", 0.0);
+        player.set_number("video-pan-y", 0.0);
+        player.set_text("video-rotate", "0");
+        player.set_text("loop-file", if s.yes("repeat") { "inf" } else { "no" });
+        player.set_number("speed", 1.0);
+        let (top, bottom) = if kind == Kind::Audio { (0.1, 0.34) } else { (0.0, 0.0) };
+        player.set_number("video-margin-ratio-top", top);
+        player.set_number("video-margin-ratio-bottom", bottom);
+        let number = player.open(path, start);
+        VideoView {
+            now: player.now(),
+            player,
+            path: path.to_owned(),
+            kind,
+            number,
+            wanted: None,
+            dragging: false,
+            was_playing: false,
+            last_jump: Instant::now(),
+            zoom: 0.0,
+            pan: (0.0, 0.0),
+            grab: None,
+            room: (1.0, 1.0),
+            turn: 0,
+            shown: None,
+            preview: None,
+            preview_bitmap: None,
+            remember: s.yes("remember"),
+            subtitles_off: !s.yes("subtitles"),
+            words_up: false,
+        }
+    }
+
+    pub fn trouble(&self) -> Option<String> {
+        let n = self.player.now();
+        if n.number == self.number { n.trouble } else { None }
+    }
+
+    pub fn size(&self) -> Option<(f32, f32)> {
+        let n = self.player.now();
+        (n.w > 0 && n.h > 0).then_some((n.w as f32, n.h as f32))
+    }
+
+    fn time(&self) -> f64 {
+        match self.wanted {
+            Some((t, _)) => t,
+            None => self.player.time(),
+        }
+    }
+
+    /// Where it was left, if that is worth going back to.
+    pub fn place(&self) -> Option<(PathBuf, f64)> {
+        let (n, t) = (self.player.now(), self.player.time());
+        if !self.remember || n.length < 120.0 || n.number != self.number {
+            return None;
+        }
+        let worth = t > 15.0 && t < n.length - 15.0 && !n.ended;
+        Some((self.path.clone(), if worth { t } else { 0.0 }))
+    }
+
+    pub fn playing(&self) -> bool {
+        !self.now.paused && !self.now.ended && !self.now.idle && self.now.trouble.is_none()
+    }
+
+    fn jump(&mut self, to: f64, exact: bool) {
+        let to = to.clamp(0.0, (self.now.length - 0.05).max(0.0));
+        self.wanted = Some((to, Instant::now()));
+        self.last_jump = Instant::now();
+        let how = if exact { "absolute+exact" } else { "absolute+keyframes" };
+        self.player.tell(&["seek", &format!("{to:.3}"), how]);
+    }
+
+    fn tell(&mut self, words: String) {
+        self.shown = Some((words, Instant::now()));
+    }
+
+    fn apply_zoom(&mut self) {
+        let most = ((2f64.powf(self.zoom) - 1.0) / 2f64.powf(self.zoom) / 2.0).max(0.0);
+        self.pan = (self.pan.0.clamp(-most, most), self.pan.1.clamp(-most, most));
+        self.player.set_number("video-zoom", self.zoom);
+        self.player.set_number("video-pan-x", self.pan.0);
+        self.player.set_number("video-pan-y", self.pan.1);
+    }
+
+    fn of_kind(&self, kind: &str) -> Vec<crate::mpv::Track> {
+        self.now.tracks.iter().filter(|t| t.kind == kind).cloned().collect()
+    }
+
+    fn subtitle_items(&self) -> Vec<Item> {
+        let subs = self.of_kind("sub");
+        let none = !subs.iter().any(|t| t.on);
+        let mut m = vec![Item { on: none, ..item(' ', "No subtitles", "", Cmd::Subtitle(0)) }];
+        m.extend(subs.into_iter().map(|t| Item { on: t.on, ..item(' ', &t.name, "", Cmd::Subtitle(t.id)) }));
+        m.push(line());
+        m.push(item(icons::FOLDER, "Choose a file...", "", Cmd::SubtitleFile));
+        let sounds = self.of_kind("audio");
+        if sounds.len() > 1 {
+            m.push(line());
+            m.extend(sounds.into_iter().map(|t| Item { on: t.on, ..item(' ', &t.name, "", Cmd::Sound(t.id)) }));
+        }
+        m
+    }
+
+    fn timeline(&mut self, st: &mut Stage, r: Rect) {
+        let long = self.now.length.max(0.001);
+        let hour = if long >= 3600.0 { 58.0 } else { 40.0 };
+        let t = self.time().min(long);
+        let quiet = st.pen.t.text;
+        st.pen.p.text(st.pen.g, &time_words(t), SMALL, rect(r.x, r.y, hour, r.h), Align::Center, quiet);
+        st.pen.p.text(st.pen.g, &time_words(self.now.length), SMALL, rect(r.right() - hour, r.y, hour, r.h), Align::Center, quiet);
+        let line = rect(r.x + hour + 6.0, r.y, r.w - 2.0 * hour - 12.0, r.h);
+        if line.w < 30.0 {
+            return;
+        }
+        let key = id("timeline");
+        let moved = st.pen.slider("timeline", (t / long) as f32, line, "Position", 4.0);
+        if let Some(v) = moved {
+            let to = v as f64 * long;
+            if !self.dragging {
+                self.dragging = true;
+                self.was_playing = self.playing();
+                self.player.set("pause", true);
+            }
+            let far = self.wanted.is_none_or(|(w, _)| (w - to).abs() > 0.01);
+            if far && !self.now.seeking && self.last_jump.elapsed().as_millis() > 30 {
+                self.jump(to, false);
+            }
+            self.wanted = Some((to, Instant::now()));
+            st.pen.ui.again = true;
+        } else if self.dragging {
+            self.dragging = false;
+            let to = self.wanted.map_or(t, |w| w.0);
+            self.jump(to, true);
+            if self.was_playing {
+                self.player.set("pause", false);
+            }
+        }
+        // What is there, before you go there.
+        if st.pen.ui.hot == key || self.dragging {
+            let x = st.pen.ui.x.clamp(line.x, line.right());
+            let at = ((x - line.x) / line.w) as f64 * long;
+            self.show_preview(st, x, line.y, at);
+        }
+    }
+
+    fn show_preview(&mut self, st: &mut Stage, x: f32, y: f32, at: f64) {
+        let mut top = y - 12.0;
+        if self.now.picture && self.kind == Kind::Video {
+            let p = self.preview.get_or_insert_with(|| crate::preview::Preview::new(&self.path));
+            p.want(at);
+            if let Some((t, w, h, data)) = p.take() {
+                let props = pixel_props(
+                    windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE,
+                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_NONE,
+                );
+                let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: w, height: h };
+                let b = unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props) };
+                self.preview_bitmap = b.ok().map(|b| (t, b));
+            }
+            if let Some((_, b)) = &self.preview_bitmap {
+                let s = unsafe { b.GetSize() };
+                let (w, h) = (s.width / 2.0 * 1.25, s.height / 2.0 * 1.25);
+                let left = (x - w / 2.0).clamp(st.area.x + 8.0, (st.area.right() - w - 8.0).max(st.area.x + 8.0));
+                let r = rect(left.round(), (top - h - 8.0).round(), w, h);
+                st.pen.p.round(r.inset(-4.0), 8.0, st.pen.t.popup);
+                unsafe {
+                    st.pen.p.dc.DrawBitmap(
+                        b,
+                        Some(&r.d2d()),
+                        st.bar,
+                        windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
+                        None,
+                        None,
+                    )
+                };
+                top = r.bottom() + 4.0 - 26.0;
+            }
+        }
+        let w = st.pen.g.width(&time_words(at), SMALL) + 16.0;
+        let b = rect((x - w / 2.0).round(), (top - 2.0 - if self.preview_bitmap.is_some() { 0.0 } else { 24.0 }).round(), w, 24.0);
+        st.pen.p.round(b, 4.0, st.pen.t.popup);
+        st.pen.p.text(st.pen.g, &time_words(at), SMALL, b, Align::Center, st.pen.t.text);
+    }
+}
+
+impl View for VideoView {
+    fn paint(&mut self, st: &mut Stage) {
+        self.now = self.player.now();
+        if self.now.number != self.number {
+            self.now = Now { volume: self.now.volume, ..Default::default() };
+        }
+        self.room = (st.area.w, st.area.h);
+        if let Some((_, since)) = self.wanted
+            && !self.dragging
+            && ((!self.now.seeking && since.elapsed().as_millis() > 150) || since.elapsed().as_secs() > 3)
+        {
+            self.wanted = None;
+        }
+        if !self.has_hole() {
+            let c = if self.kind == Kind::Audio { st.pen.t.page } else { BLACK };
+            st.pen.p.fill(st.area, c);
+        }
+        if let Some(t) = &self.now.trouble {
+            st.say("This file can't be played", &t.clone());
+            return;
+        }
+        if self.kind == Kind::Audio {
+            let a = st.area;
+            let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let title = if self.now.title.is_empty() || self.now.title == *self.path.file_name().unwrap_or_default().to_string_lossy() {
+                name
+            } else {
+                self.now.title.clone()
+            };
+            let cover = self.now.cover;
+            let y = if cover { a.y + a.h * 0.68 } else { a.y + a.h * 0.45 - 20.0 };
+            let ink = if cover { WHITE } else { st.pen.t.text };
+            if !cover {
+                st.pen.p.icon(st.pen.g, icons::MUSIC, 48.0, rect(a.x, y - 80.0, a.w, 60.0), st.pen.t.muted);
+            }
+            st.pen.p.text(st.pen.g, &title, SUBTITLE, rect(a.x + 16.0, y, a.w - 32.0, 28.0), Align::Center, ink);
+            let under = [self.now.artist.as_str(), self.now.album.as_str()].into_iter().filter(|s| !s.is_empty());
+            let under = under.collect::<Vec<_>>().join(", ");
+            let quiet = if cover { rgb(0xb8b8b8) } else { st.pen.t.quiet };
+            st.pen.p.text(st.pen.g, &under, TEXT, rect(a.x + 16.0, y + 30.0, a.w - 32.0, 20.0), Align::Center, quiet);
+        }
+        // Volume, speed, and such, for a moment.
+        if let Some((words, since)) = self.shown.clone() {
+            if since.elapsed().as_millis() < 900 {
+                let w = st.pen.g.width(&words, STRONG) + 32.0;
+                let r = rect((st.area.x + (st.area.w - w) / 2.0).round(), st.area.y + 16.0, w, 36.0);
+                st.pen.p.round(r, 8.0, st.pen.t.popup);
+                st.pen.p.text(st.pen.g, &words, STRONG, r, Align::Center, st.pen.t.text);
+            } else {
+                self.shown = None;
+            }
+        }
+        if self.now.waiting {
+            st.say("", "Loading...");
+        }
+    }
+
+    fn bar(&mut self, st: &mut Stage) {
+        if self.now.trouble.is_some() {
+            return st.tools(vec![
+                tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
+                tool(icons::RIGHT, "Next (Right)", Cmd::Step(1)),
+                Tool::Line,
+                tool(icons::MORE, "More", Cmd::More(Rect::default())),
+            ]);
+        }
+        // The words move up while the bar would lie over them.
+        let up = st.bar > 0.0 && st.area.h > 0.0;
+        if up != self.words_up && self.now.started {
+            self.words_up = up;
+            let covered = (BAR + 16.0) / st.area.h * 100.0;
+            self.player.set_number("sub-pos", if up { (100.0 - covered as f64).round() } else { 100.0 });
+        }
+        if st.bar <= 0.0 {
+            return;
+        }
+        st.pen.p.opacity.set(st.bar);
+        let wide = (st.area.w - 16.0).min(1000.0);
+        let r = st.bar_ground(wide, BAR);
+        let y = r.y + 4.0;
+        let play = if self.now.ended {
+            tool(icons::PLAY, "Play again (Space)", Cmd::Play)
+        } else if self.playing() {
+            tool(icons::PAUSE, "Pause (Space)", Cmd::Play)
+        } else {
+            tool(icons::PLAY, "Play (Space)", Cmd::Play)
+        };
+        let mut left = vec![play];
+        if wide > 520.0 {
+            left.insert(0, tool(icons::LEFT, "Previous file (Page up)", Cmd::Step(-1)));
+            left.push(tool(icons::RIGHT, "Next file (Page down)", Cmd::Step(1)));
+        }
+        let x = st.row(left, r.x + 4.0, y);
+        let has_words = self.now.tracks.iter().any(|t| t.kind == "sub")
+            || self.now.tracks.iter().filter(|t| t.kind == "audio").count() > 1
+            || self.kind == Kind::Video;
+        let mut right = vec![];
+        if wide > 420.0 && has_words {
+            let on = self.now.tracks.iter().any(|t| t.kind == "sub" && t.on);
+            right.push(Tool::Button {
+                icon: icons::CAPTIONS,
+                name: "Subtitles and sound (C)",
+                on,
+                enabled: true,
+                cmd: Cmd::Menu(self.subtitle_items(), Rect::default()),
+            });
+        }
+        if wide > 420.0 {
+            let speeds = SPEEDS
+                .iter()
+                .map(|s| Item { on: *s == self.now.speed, ..item(' ', &speed(*s), "", Cmd::Speed(*s)) })
+                .collect();
+            right.push(Tool::Words {
+                text: speed(self.now.speed.max(0.01)),
+                width: 40.0,
+                name: "Speed",
+                cmd: Cmd::Menu(speeds, Rect::default()),
+            });
+        }
+        if self.kind == Kind::Video {
+            right.push(tool(
+                if st.full { icons::WINDOW } else { icons::FULL },
+                if st.full { "Leave full screen (F)" } else { "Full screen (F)" },
+                Cmd::FullScreen,
+            ));
+        }
+        right.push(tool(icons::MORE, "More", Cmd::More(Rect::default())));
+        let wide_right: f32 = right.iter().map(|t| if let Tool::Words { width, .. } = t { *width } else { 32.0 }).sum();
+        let volume = if wide > 640.0 { 88.0 } else { 0.0 };
+        let from = r.right() - 4.0 - wide_right - volume - 32.0;
+        st.row(right, r.right() - 4.0 - wide_right, y);
+        let silent = self.now.muted || self.now.volume < 0.5;
+        st.row(vec![tool(if silent { icons::MUTE } else { icons::VOLUME }, "Mute (M)", Cmd::Mute)], from, y);
+        if volume > 0.0 {
+            let v = if self.now.muted { 0.0 } else { self.now.volume as f32 / 100.0 };
+            let line = rect(from + 36.0, y, volume - 12.0, 32.0);
+            if let Some(v) = st.pen.slider("volume", v.min(1.0), line, "Volume", 3.0) {
+                self.player.set("mute", false);
+                self.player.set_number("volume", (v * 100.0).round() as f64);
+                st.pen.ui.again = true;
+            }
+        }
+        self.timeline(st, rect(x + 4.0, y, from - x - 8.0, 32.0));
+        st.pen.p.opacity.set(1.0);
+    }
+
+    fn hides_bar(&self) -> bool {
+        self.kind == Kind::Video && self.playing()
+    }
+
+    fn press(&mut self, x: f32, y: f32, _m: Mods, _clicks: u32) {
+        self.grab = Some((x, y, self.pan));
+    }
+
+    fn drag(&mut self, x: f32, y: f32) {
+        if let Some((gx, gy, p)) = self.grab
+            && self.zoom > 0.0
+        {
+            let big = 2f64.powf(self.zoom);
+            self.pan = (
+                p.0 + (x - gx) as f64 / self.room.0 as f64 / big,
+                p.1 + (y - gy) as f64 / self.room.1 as f64 / big,
+            );
+            self.apply_zoom();
+        }
+    }
+
+    fn release(&mut self) {
+        self.grab = None;
+    }
+
+    fn wheel(&mut self, _x: f32, _y: f32, _dx: f32, dy: f32, m: Mods, _s: &Settings) -> Option<Cmd> {
+        if m.ctrl {
+            self.zoom = (self.zoom + dy as f64 * 0.2).clamp(0.0, 4.0);
+            self.apply_zoom();
+            return None;
+        }
+        Some(Cmd::Volume(dy * 5.0))
+    }
+
+    fn key(&mut self, key: u16, m: Mods) -> bool {
+        // The numbers go to that tenth of the video.
+        if !m.ctrl && !m.alt && (0x30..=0x39).contains(&key) && self.now.length > 0.0 {
+            self.jump(self.now.length * (key - 0x30) as f64 / 10.0, true);
+            return true;
+        }
+        false
+    }
+
+    fn cmd(&mut self, c: &Cmd, hwnd: HWND, s: &mut Settings) -> bool {
+        match c {
+            Cmd::Play => {
+                if self.now.ended {
+                    self.jump(0.0, true);
+                    self.player.set("pause", false);
+                } else {
+                    self.player.set("pause", self.playing());
+                }
+            }
+            Cmd::Seek(by) => {
+                let to = (self.time() + by).clamp(0.0, self.now.length);
+                self.jump(to, true);
+                self.tell(time_words(to));
+            }
+            Cmd::SeekTo(to) => self.jump(*to, true),
+            Cmd::Frame(n) => {
+                self.player.tell(&[if *n > 0 { "frame-step" } else { "frame-back-step" }]);
+                self.wanted = None;
+            }
+            Cmd::Volume(by) => {
+                let v = (self.now.volume + *by as f64).clamp(0.0, 100.0);
+                self.now.volume = v;
+                self.player.now.lock().unwrap().volume = v;
+                self.player.set("mute", false);
+                self.player.set_number("volume", v);
+                self.tell(format!("Volume {v:.0}%"));
+            }
+            Cmd::Mute => {
+                self.player.set("mute", !self.now.muted);
+                self.tell(if self.now.muted { format!("Volume {:.0}%", self.now.volume) } else { "Muted".into() });
+            }
+            Cmd::Speed(v) => {
+                let v = match *v {
+                    // One step faster or slower.
+                    -1.0 => SPEEDS.iter().rev().find(|x| **x < self.now.speed).copied().unwrap_or(0.25),
+                    0.0 => SPEEDS.iter().find(|x| **x > self.now.speed).copied().unwrap_or(3.0),
+                    v => v,
+                };
+                self.player.set_number("speed", v);
+                self.tell(speed(v));
+            }
+            Cmd::Sound(i) => self.player.set_text("aid", &i.to_string()),
+            Cmd::Subtitle(-1) => {
+                let subs = self.of_kind("sub");
+                if subs.is_empty() {
+                    self.tell("No subtitles".into());
+                } else {
+                    let next = subs.iter().position(|t| t.on).map_or(0, |i| i + 1);
+                    let (id, words) = subs.get(next).map_or(("no".into(), "No subtitles".into()), |t| (t.id.to_string(), t.name.clone()));
+                    self.player.set_text("sid", &id);
+                    self.tell(words);
+                }
+            }
+            Cmd::Subtitle(i) => {
+                self.player.set_text("sid", &if *i == 0 { "no".to_string() } else { i.to_string() });
+                self.subtitles_off = *i == 0;
+            }
+            Cmd::SubtitleFile => {
+                if let Some(p) = crate::files::ask_for_files(hwnd).first() {
+                    self.player.tell(&["sub-add", &p.to_string_lossy(), "select"]);
+                }
+            }
+            Cmd::Repeat => {
+                let on = !self.now.repeat;
+                self.player.set_text("loop-file", if on { "inf" } else { "no" });
+                s.set("repeat", if on { "yes" } else { "no" });
+                self.tell(if on { "Repeats".into() } else { "Plays once".into() });
+            }
+            Cmd::Turn(n) => {
+                self.turn = (self.turn + n).rem_euclid(4);
+                self.player.set_text("video-rotate", &(self.turn * 90).to_string());
+            }
+            Cmd::Zoom(by) => {
+                self.zoom = (self.zoom + by.log2() as f64).clamp(0.0, 4.0);
+                self.apply_zoom();
+            }
+            Cmd::Fit | Cmd::ZoomTo(_) => {
+                (self.zoom, self.pan) = (0.0, (0.0, 0.0));
+                self.apply_zoom();
+            }
+            Cmd::SaveFrame => {
+                let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                let at = time_words(self.time()).replace(':', ".");
+                if let Some(mut to) = crate::files::ask_where_to_save(hwnd, &format!("{name} {at}.png")) {
+                    if to.extension().is_none() {
+                        to.set_extension("png");
+                    }
+                    self.player.tell(&["screenshot-to-file", &to.to_string_lossy(), "video"]);
+                    self.tell("Picture saved".into());
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn menu(&self) -> Vec<Item> {
+        let mut m = vec![Item { on: self.now.repeat, ..item(icons::REPEAT, "Repeat", "", Cmd::Repeat) }];
+        if self.kind == Kind::Video {
+            m.push(item(icons::FRAME, "Save this picture...", "Ctrl+S", Cmd::SaveFrame));
+            m.push(item(icons::ROTATE, "Turn right", "R", Cmd::Turn(1)));
+        }
+        m
+    }
+
+    fn facts(&self) -> Vec<(String, String)> {
+        let n = self.player.now();
+        let mut f = vec![];
+        let mut add = |a: &str, b: String| {
+            if !b.is_empty() {
+                f.push((a.to_string(), b));
+            }
+        };
+        if n.picture {
+            add("Size", format!("{} x {}", n.w, n.h));
+        }
+        add("Length", time_words(n.length));
+        if n.picture && n.frames > 0.0 {
+            add("Pictures per second", format!("{:.2}", n.frames).trim_end_matches('0').trim_end_matches('.').to_string());
+        }
+        add("Title", if n.title == self.path.file_name().unwrap_or_default().to_string_lossy() { String::new() } else { n.title });
+        add("Artist", n.artist);
+        add("Album", n.album);
+        if n.picture {
+            add("Video", n.video_codec);
+        }
+        add("Sound", n.audio_codec);
+        if n.picture {
+            add("Decoded by", if n.hardware.is_empty() || n.hardware == "no" { "Processor".into() } else { "Graphics card".into() });
+        }
+        f
+    }
+
+    fn moves(&self) -> Option<f64> {
+        if self.shown.is_some() || self.wanted.is_some() {
+            return Some(0.05);
+        }
+        // Only as often as the line really moves.
+        (self.playing() && self.now.length > 0.0).then(|| (self.now.length / 800.0 / self.now.speed.max(0.1)).clamp(0.03, 0.25))
+    }
+
+    fn is_dark(&self) -> bool {
+        self.kind == Kind::Video || self.now.cover
+    }
+
+    fn has_hole(&self) -> bool {
+        self.now.started && (self.now.picture || self.now.cover)
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+fn speed(v: f64) -> String {
+    format!("{v}x")
+}

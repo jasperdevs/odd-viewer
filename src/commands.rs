@@ -1,0 +1,32 @@
+//! What stands behind the name of the program. `command/oddviewer.exe` is the one for the terminal.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+pub fn run() -> Option<i32> {
+    let started = Instant::now();
+    let mut args = std::env::args_os().skip(1);
+    let mut first = args.next();
+    let mut test = None;
+    if first.as_deref() == Some("--test".as_ref()) {
+        test = args.next().map(PathBuf::from);
+        first = args.next();
+    }
+    let settings = first.as_deref() == Some("--settings".as_ref());
+    if first.as_deref() == Some("--remove".as_ref()) {
+        crate::register::remove();
+        return None;
+    }
+    if settings || first.as_deref() == Some("--".as_ref()) {
+        first = args.next();
+    }
+    let path = first.filter(|p| !p.is_empty()).map(PathBuf::from);
+    if test.is_none()
+        && crate::settings::Settings::load().yes("one-window")
+        && let Some(p) = &path
+        && crate::app::hand_over(p)
+    {
+        return None;
+    }
+    crate::app::run(path, test, settings, started).err().map(|_| 1)
+}

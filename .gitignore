@@ -1,0 +1,6 @@
+/target
+/libs
+/dist
+node_modules
+site/dist
+__pycache__

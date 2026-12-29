@@ -1,0 +1,582 @@
+//! What a file is, what lies beside it, and what Windows can do with it.
+
+use std::ffi::OsStr;
+use std::os::windows::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::*;
+use windows::Win32::System::Com::*;
+use windows::Win32::System::DataExchange::*;
+use windows::Win32::System::Memory::*;
+use windows::Win32::System::Ole::*;
+use windows::Win32::UI::Shell::*;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub enum Kind {
+    Picture,
+    Video,
+    Audio,
+    Pdf,
+    Text,
+    Document,
+    Table,
+    Archive,
+    Folder,
+    Font,
+    Model,
+    Other,
+}
+
+const PICTURES: &str = "jpg jpeg jpe jfif jif png apng gif webp bmp dib ico cur tif tiff tga dds pnm pbm pgm ppm pam qoi exr hdr ff \
+    farbfeld svg svgz jxl avif avifs heic heif hif jp2 j2k jpf jpx jpm j2c jpc psd psb jxr wdp hdp kra ora pcx sgi rgb bw xbm xpm xwd dpx cin jls pgx ras sun wbmp fits fit \
+    cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf mrw mef mos iiq 3fr fff rwl kdc dcr gpr raw";
+const VIDEOS: &str = "mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg m2v mpe m1v ts m2ts mts mt2s vob ogv ogm 3gp 3g2 rm rmvb divx xvid \
+    mxf dv y4m ivf nut wtv amv m4s h264 h265 264 265 hevc obu bik mjpeg mjpg";
+const AUDIOS: &str = "mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta \
+    spx tak dsf dff ra mod xm it s3m w64 thd";
+const DOCUMENTS: &str = "md markdown mdown mkd mdx docx docm dotx odt epub pptx pptm ppsx odp rtf ipynb eml";
+const TABLES: &str = "csv tsv xlsx xlsm xlsb xls ods";
+const ARCHIVES: &str = "zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst tzst lz lzma cab iso cbz cbr cb7 cbt jar apk xpi nupkg whl vsix \
+    appx msix msixbundle appxbundle xapk ipa crx deb rpm cpio lha lzh ar war ear aar pak3";
+const FONTS: &str = "ttf otf ttc otc woff woff2";
+const MODELS: &str = "stl obj ply glb gltf";
+/// Ends with these are text, whatever is in them. Everything else that looks like text is shown as text too.
+const TEXTS: &str = "txt log ini cfg conf json jsonc json5 xml yml yaml toml rs c h cpp cc cxx hpp hh cs js mjs cjs ts tsx jsx py pyw \
+    java kt kts go rb php swift lua luau sh bash zsh fish ps1 psm1 psd1 bat cmd html htm xhtml css scss sass less sql r jl dart scala clj ex exs erl hs ml fs \
+    vb pas asm s zig nim v vue svelte astro tex bib srt vtt ass ssa sub lrc nfo diff patch gradle cmake make mk dockerfile gitignore \
+    gitattributes editorconfig env properties reg inf url desktop plist graphql proto tf hcl glsl hlsl wgsl vert frag shader gd rst adoc org";
+
+pub fn ends_with(path: &Path) -> String {
+    path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
+}
+
+pub fn in_list(list: &str, ext: &str) -> bool {
+    !ext.is_empty() && list.split_ascii_whitespace().any(|e| e == ext)
+}
+
+pub fn kind_by_name(path: &Path) -> Option<Kind> {
+    let ext = ends_with(path);
+    Some(match ext.as_str() {
+        "pdf" | "ai" => Kind::Pdf,
+        e if in_list(PICTURES, e) => Kind::Picture,
+        e if in_list(VIDEOS, e) => Kind::Video,
+        e if in_list(AUDIOS, e) => Kind::Audio,
+        e if in_list(DOCUMENTS, e) => Kind::Document,
+        e if in_list(TABLES, e) => Kind::Table,
+        e if in_list(ARCHIVES, e) => Kind::Archive,
+        e if in_list(FONTS, e) => Kind::Font,
+        e if in_list(MODELS, e) => Kind::Model,
+        e if in_list(TEXTS, e) => Kind::Text,
+        _ => return None,
+    })
+}
+
+/// Every ending the app offers to open, by group. For the settings of Windows.
+pub fn all_endings() -> Vec<(Kind, Vec<&'static str>)> {
+    let list = |s: &'static str| s.split_ascii_whitespace().collect::<Vec<_>>();
+    vec![
+        (Kind::Picture, list(PICTURES)),
+        (Kind::Video, list(VIDEOS)),
+        (Kind::Audio, list(AUDIOS)),
+        (Kind::Pdf, vec!["pdf"]),
+        (Kind::Document, list(DOCUMENTS)),
+        (Kind::Table, list(TABLES)),
+        (Kind::Archive, list(ARCHIVES)),
+        (Kind::Font, list(FONTS)),
+        (Kind::Model, list(MODELS)),
+        (Kind::Text, list(TEXTS)),
+    ]
+}
+
+/// The first bytes say what it is when the name does not, or lies.
+pub fn kind_by_content(head: &[u8]) -> Kind {
+    let has = |at: usize, what: &[u8]| head.get(at..at + what.len()) == Some(what);
+    if has(0, b"\xff\xd8\xff")
+        || has(0, b"\x89PNG")
+        || has(0, b"GIF8")
+        || (has(0, b"RIFF") && has(8, b"WEBP"))
+        || (has(0, b"BM") && head.len() > 30 && head[14] < 128 && head[15] == 0)
+        || has(0, b"II*\0")
+        || has(0, b"MM\0*")
+        || has(0, b"8BPS")
+        || has(0, b"qoif")
+        || has(0, b"\xff\x0a")
+        || has(4, b"JXL ")
+        || has(0, b"DDS ")
+        || has(0, b"\0\0\x01\0")
+        || has(0, b"v/1\x01")
+        || has(0, b"#?RADIANCE")
+    {
+        return Kind::Picture;
+    }
+    if has(4, b"ftyp") {
+        return match head.get(8..12) {
+            Some(b"heic" | b"heix" | b"mif1" | b"msf1" | b"avif" | b"avis" | b"crx ") => Kind::Picture,
+            Some(b"M4A " | b"M4B ") => Kind::Audio,
+            _ => Kind::Video,
+        };
+    }
+    if has(0, b"\x1aE\xdf\xa3")
+        || (has(0, b"RIFF") && has(8, b"AVI "))
+        || has(0, b"FLV\x01")
+        || has(0, b"\x30\x26\xb2\x75")
+        || has(0, b"\0\0\x01\xba")
+        || has(0, b"\0\0\x01\xb3")
+        || (has(0, b"G") && has(188, b"G"))
+    {
+        return Kind::Video;
+    }
+    if has(0, b"ID3") || has(0, b"fLaC") || has(0, b"OggS") || (has(0, b"RIFF") && has(8, b"WAVE")) {
+        return Kind::Audio;
+    }
+    if head[..head.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {
+        return Kind::Pdf;
+    }
+    if has(0, b"PK\x03\x04")
+        || has(0, b"7z\xbc\xaf\x27\x1c")
+        || has(0, b"Rar!")
+        || has(0, b"\x1f\x8b")
+        || has(0, b"\xfd7zXZ")
+        || has(0, b"\x28\xb5\x2f\xfd")
+        || has(257, b"ustar")
+        || has(0, b"MSCF")
+        || has(0, b"BZh")
+    {
+        return Kind::Archive;
+    }
+    if has(0, b"OTTO") || has(0, b"wOFF") || has(0, b"wOF2") || has(0, b"ttcf") || has(0, b"\0\x01\0\0\0") {
+        return Kind::Font;
+    }
+    if has(0, b"glTF") {
+        return Kind::Model;
+    }
+    if looks_like_text(head) { Kind::Text } else { Kind::Other }
+}
+
+pub fn looks_like_text(head: &[u8]) -> bool {
+    if head.starts_with(b"\xff\xfe") || head.starts_with(b"\xfe\xff") || head.starts_with(b"\xef\xbb\xbf") {
+        return true;
+    }
+    let odd = head.iter().filter(|b| **b < 9 || (**b > 13 && **b < 32 && **b != 27)).count();
+    odd == 0 || (!head.contains(&0) && odd * 100 < head.len())
+}
+
+pub fn kind(path: &Path) -> Kind {
+    if path.is_dir() {
+        return Kind::Folder;
+    }
+    // These endings mean two things.
+    let ext = ends_with(path);
+    if let Some(k) = kind_by_name(path).filter(|_| !matches!(ext.as_str(), "ts" | "mts" | "mod" | "ai" | "obj" | "raw" | "it" | "sub" | "pak3")) {
+        return k;
+    }
+    match head(path, 4096) {
+        Ok(h) => match kind_by_content(&h) {
+            Kind::Other => kind_by_name(path).unwrap_or(Kind::Other),
+            Kind::Text if ext == "obj" => Kind::Model,
+            k => k,
+        },
+        Err(_) => kind_by_name(path).unwrap_or(Kind::Other),
+    }
+}
+
+pub fn head(path: &Path, n: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::with_capacity(n);
+    std::fs::File::open(path)?.take(n as u64).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// Files that belong together when you press the arrow keys: what you look at and listen to, or what you read.
+pub fn same_group(a: Kind, b: Kind) -> bool {
+    let media = |k| matches!(k, Kind::Picture | Kind::Video | Kind::Audio);
+    media(a) == media(b)
+}
+
+pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+pub fn natural(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
+    let (a, b) = (wide(a), wide(b));
+    unsafe { StrCmpLogicalW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) }.cmp(&0)
+}
+
+/// What lies beside a file, in the order of names as Explorer has it.
+pub fn beside(path: &Path, kind: Kind) -> Vec<PathBuf> {
+    let Some(folder) = path.parent() else { return vec![] };
+    let Ok(all) = std::fs::read_dir(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }) else {
+        return vec![];
+    };
+    let mut names: Vec<_> = all
+        .flatten()
+        .filter(|e| {
+            use std::os::windows::fs::MetadataExt;
+            let hidden = e.metadata().is_ok_and(|m| m.is_dir() || m.file_attributes() & 6 != 0);
+            let name = e.file_name();
+            name == path.file_name().unwrap_or_default()
+                || (!hidden && kind_by_name(Path::new(&name)).is_some_and(|k| same_group(k, kind)))
+        })
+        .map(|e| e.file_name())
+        .collect();
+    names.sort_by(|a, b| natural(a, b));
+    names.into_iter().map(|n| folder.join(n)).collect()
+}
+
+/// The order of the Explorer window that shows this file: by date, by size, or the result of a search.
+pub fn explorer_order(path: &Path, kind: Kind) -> Option<Vec<PathBuf>> {
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
+        let name = path.file_name()?;
+        for i in 0..windows.Count().ok()? {
+            let found = (|| -> Option<Vec<PathBuf>> {
+                let one = windows.Item(&windows::Win32::System::Variant::VARIANT::from(i)).ok()?;
+                let provider: IServiceProvider = one.cast().ok()?;
+                let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser).ok()?;
+                let view: IFolderView = browser.QueryActiveShellView().ok()?.cast().ok()?;
+                let items: IShellItemArray = view.Items(SVGIO_ALLVIEW | SVGIO_FLAG_VIEWORDER).ok()?;
+                let count = items.GetCount().ok()?;
+                if count > 20_000 {
+                    return None;
+                }
+                let each = items.EnumItems().ok()?;
+                let mut out = Vec::new();
+                let mut here = false;
+                let mut batch: [Option<IShellItem>; 64] = [const { None }; 64];
+                loop {
+                    let mut got = 0;
+                    let _ = each.Next(&mut batch, Some(&mut got));
+                    if got == 0 {
+                        break;
+                    }
+                    for item in batch.iter_mut().take(got as usize).filter_map(|i| i.take()) {
+                        let Ok(text) = item.GetDisplayName(SIGDN_FILESYSPATH) else { continue };
+                        let p = PathBuf::from(text.to_hstring().to_os_string());
+                        CoTaskMemFree(Some(text.0 as *const _));
+                        if p.file_name() == Some(name) && p == path {
+                            here = true;
+                            out.push(p);
+                        } else if kind_by_name(&p).is_some_and(|k| same_group(k, kind)) {
+                            out.push(p);
+                        }
+                    }
+                }
+                here.then_some(out)
+            })();
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+}
+
+pub fn size_words(bytes: u64) -> String {
+    let b = bytes as f64;
+    match bytes {
+        0..1000 => format!("{bytes} bytes"),
+        1000..1_000_000 => format!("{:.0} KB", b / 1e3),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", b / 1e6),
+        _ => format!("{:.2} GB", b / 1e9),
+    }
+}
+
+pub fn number_words(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+pub fn time_words(seconds: f64) -> String {
+    let s = seconds.max(0.0) as u64;
+    if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+}
+
+/// In the way the person set it up in Windows.
+pub fn date_words(t: std::time::SystemTime) -> String {
+    use windows::Win32::Globalization::*;
+    use windows::Win32::System::Time::*;
+    let since = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() / 100) as u64 + 116_444_736_000_000_000;
+    let ft = FILETIME { dwLowDateTime: since as u32, dwHighDateTime: (since >> 32) as u32 };
+    unsafe {
+        let (mut utc, mut st) = (SYSTEMTIME::default(), SYSTEMTIME::default());
+        let _ = FileTimeToSystemTime(&ft, &mut utc);
+        let _ = SystemTimeToTzSpecificLocalTime(None, &utc, &mut st);
+        let (mut d, mut c) = ([0u16; 80], [0u16; 80]);
+        let a = GetDateFormatEx(PCWSTR::null(), DATE_SHORTDATE, Some(&st), None, Some(&mut d), None);
+        let b = GetTimeFormatEx(PCWSTR::null(), TIME_NOSECONDS, Some(&st), None, Some(&mut c));
+        let cut = |s: &[u16], n: i32| String::from_utf16_lossy(&s[..(n.max(1) - 1) as usize]);
+        format!("{} {}", cut(&d, a), cut(&c, b))
+    }
+}
+
+// ------------------------------------------------------------ clipboard
+
+unsafe fn put(format: u32, bytes: &[u8]) -> Result<()> {
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, bytes.len())?;
+        let to = GlobalLock(mem) as *mut u8;
+        if to.is_null() {
+            return Err(Error::from_thread());
+        }
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len());
+        let _ = GlobalUnlock(mem);
+        SetClipboardData(format, Some(HANDLE(mem.0)))?;
+        Ok(())
+    }
+}
+
+fn with_clipboard<T>(what: impl FnOnce() -> Result<T>) -> Result<T> {
+    unsafe {
+        // Another program can hold it for a moment.
+        let mut tries = 0;
+        while let Err(e) = OpenClipboard(None) {
+            tries += 1;
+            if tries > 20 {
+                return Err(e);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let out = what();
+        let _ = CloseClipboard();
+        out
+    }
+}
+
+fn bytes_of(w: &[u16]) -> Vec<u8> {
+    w.iter().flat_map(|c| c.to_le_bytes()).collect()
+}
+
+pub fn copy_text(s: &str) -> bool {
+    let w = bytes_of(&wide(s));
+    with_clipboard(|| unsafe {
+        EmptyClipboard()?;
+        put(CF_UNICODETEXT.0 as u32, &w)
+    })
+    .is_ok()
+}
+
+pub fn paste_text() -> Option<String> {
+    with_clipboard(|| unsafe {
+        let h = GetClipboardData(CF_UNICODETEXT.0 as u32)?;
+        let mem = HGLOBAL(h.0);
+        let p = GlobalLock(mem) as *const u16;
+        if p.is_null() {
+            return Err(Error::from_thread());
+        }
+        let most = GlobalSize(mem) / 2;
+        let n = (0..most).take_while(|i| *p.add(*i) != 0).count();
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+        let _ = GlobalUnlock(mem);
+        Ok(s)
+    })
+    .ok()
+}
+
+/// The file itself, for Explorer and for messages, and its picture for everything that takes pictures.
+pub fn copy_file(path: &Path, picture: Option<(u32, u32, &[u8])>) -> bool {
+    let name = wide(path);
+    let mut drop = vec![0u8; 20];
+    drop[0] = 20;
+    drop[16] = 1;
+    drop.extend(bytes_of(&name));
+    drop.extend([0, 0]);
+    let dib = picture.and_then(|(w, h, bgra)| {
+        let size = (w as usize).checked_mul(h as usize)?.checked_mul(4).filter(|s| *s < 1 << 30)?;
+        let mut d = Vec::with_capacity(size + 124);
+        // A header of version 5, so that what is see-through stays so.
+        for v in [124u32, w, h, 1 | 32 << 16, 3, size as u32, 0, 0, 0, 0, 0xff0000, 0xff00, 0xff, 0xff000000, 0x73524742] {
+            d.extend(v.to_le_bytes());
+        }
+        d.resize(124, 0);
+        d[108] = 4;
+        for y in (0..h as usize).rev() {
+            for p in bgra[y * w as usize * 4..][..w as usize * 4].chunks_exact(4) {
+                let a = p[3] as u32;
+                if a == 255 || a == 0 {
+                    d.extend_from_slice(p);
+                } else {
+                    let un = |c: u8| (c as u32 * 255 / a).min(255) as u8;
+                    d.extend([un(p[0]), un(p[1]), un(p[2]), p[3]]);
+                }
+            }
+        }
+        Some(d)
+    });
+    with_clipboard(|| unsafe {
+        EmptyClipboard()?;
+        put(CF_HDROP.0 as u32, &drop)?;
+        if let Some(d) = &dib {
+            put(CF_DIBV5.0 as u32, d)?;
+        }
+        Ok(())
+    })
+    .is_ok()
+}
+
+// ------------------------------------------------------------ Windows
+
+pub fn run(file: &str, words: &str) -> bool {
+    let (f, a) = (HSTRING::from(file), HSTRING::from(words));
+    unsafe { ShellExecuteW(None, None, &f, &a, None, SW_SHOWNORMAL).0 as usize > 32 }
+}
+
+pub fn show_in_folder(path: &Path) {
+    unsafe {
+        let w = wide(path);
+        let mut pidl = std::ptr::null_mut();
+        if SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut pidl, 0, None).is_ok() {
+            let _ = SHOpenFolderAndSelectItems(pidl, None, 0);
+            CoTaskMemFree(Some(pidl as *const _));
+        }
+    }
+}
+
+pub fn open_with(hwnd: HWND, path: &Path) {
+    unsafe {
+        let w = wide(path);
+        let about = OPENASINFO { pcszFile: PCWSTR(w.as_ptr()), pcszClass: PCWSTR::null(), oaifInFlags: OAIF_EXEC | OAIF_ALLOW_REGISTRATION };
+        let _ = SHOpenWithDialog(Some(hwnd), &about);
+    }
+}
+
+#[derive(PartialEq, Debug)]
+pub enum Deleted {
+    Yes,
+    /// There is no Recycle Bin on that drive.
+    NoBin,
+    No,
+}
+
+pub fn delete(path: &Path, for_good: bool) -> Deleted {
+    unsafe {
+        let go = || -> Result<Deleted> {
+            let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
+            // Asks nothing itself. Where nothing can be put back, it must stop, and then the app asks.
+            let mut flags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
+            if !for_good {
+                flags |= FOF_ALLOWUNDO | FOF_WANTNUKEWARNING;
+            }
+            op.SetOperationFlags(FILEOPERATION_FLAGS(flags.0 | if for_good { 0 } else { FOFX_RECYCLEONDELETE.0 }))?;
+            let w = wide(path);
+            let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
+            op.DeleteItem(&item, None)?;
+            op.PerformOperations()?;
+            Ok(if path.exists() { if for_good { Deleted::No } else { Deleted::NoBin } } else { Deleted::Yes })
+        };
+        match go() {
+            Ok(d) => d,
+            Err(_) if !path.exists() => Deleted::Yes,
+            Err(_) if for_good => Deleted::No,
+            Err(_) => {
+                // In use, or no bin? A file that is in use can't be opened for deleting.
+                use std::os::windows::fs::OpenOptionsExt;
+                let free = std::fs::OpenOptions::new().access_mode(0x10000).share_mode(7).open(path).is_ok();
+                if free { Deleted::NoBin } else { Deleted::No }
+            }
+        }
+    }
+}
+
+pub fn set_wallpaper(path: &Path) -> bool {
+    unsafe {
+        let go = || -> Result<()> {
+            let desk: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)?;
+            let w = wide(path);
+            desk.SetWallpaper(PCWSTR::null(), PCWSTR(w.as_ptr()))
+        };
+        go().is_ok()
+    }
+}
+
+pub fn ask_for_files(hwnd: HWND) -> Vec<PathBuf> {
+    unsafe {
+        let go = || -> Result<Vec<PathBuf>> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+            dialog.SetOptions(dialog.GetOptions()? | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM)?;
+            dialog.Show(Some(hwnd))?;
+            let items = dialog.GetResults()?;
+            let mut out = vec![];
+            for i in 0..items.GetCount()? {
+                let text = items.GetItemAt(i)?.GetDisplayName(SIGDN_FILESYSPATH)?;
+                out.push(PathBuf::from(text.to_hstring().to_os_string()));
+                CoTaskMemFree(Some(text.0 as *const _));
+            }
+            Ok(out)
+        };
+        go().unwrap_or_default()
+    }
+}
+
+pub fn ask_where_to_save(hwnd: HWND, name: &str) -> Option<PathBuf> {
+    unsafe {
+        let go = || -> Result<PathBuf> {
+            let dialog: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
+            dialog.SetFileName(&HSTRING::from(name))?;
+            dialog.Show(Some(hwnd))?;
+            let text = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let p = PathBuf::from(text.to_hstring().to_os_string());
+            CoTaskMemFree(Some(text.0 as *const _));
+            Ok(p)
+        };
+        go().ok()
+    }
+}
+
+/// The words Windows has for a type of file: "Blender Document".
+pub fn type_words(path: &Path) -> String {
+    unsafe {
+        let w = wide(path);
+        let mut about = SHFILEINFOW::default();
+        SHGetFileInfoW(PCWSTR(w.as_ptr()), Default::default(), Some(&mut about), size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME);
+        let n = about.szTypeName.iter().position(|c| *c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&about.szTypeName[..n])
+    }
+}
+
+/// The small picture that Explorer has of a file, or else its icon. Works for everything a program on this PC knows.
+pub fn shell_picture(path: &Path, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let w = wide(path);
+        let make: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()?;
+        let bitmap = make.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT).ok()?;
+        let mut about = BITMAP::default();
+        GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));
+        let (w, h) = (about.bmWidth, about.bmHeight);
+        let mut info = BITMAPINFO::default();
+        info.bmiHeader = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            ..Default::default()
+        };
+        let mut out = vec![0u8; (w * h * 4) as usize];
+        let dc = CreateCompatibleDC(None);
+        let n = GetDIBits(dc, bitmap, 0, h as u32, Some(out.as_mut_ptr() as *mut _), &mut info, DIB_RGB_COLORS);
+        let _ = DeleteDC(dc);
+        let _ = DeleteObject(bitmap.into());
+        if n == 0 {
+            return None;
+        }
+        if out.chunks_exact(4).all(|p| p[3] == 0) {
+            out.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+        }
+        for p in out.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            for c in &mut p[..3] {
+                *c = (*c).min(a as u8);
+            }
+        }
+        Some((w as u32, h as u32, out))
+    }
+}
