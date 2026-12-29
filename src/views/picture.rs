@@ -557,8 +557,11 @@ impl View for PictureView {
             Cmd::Flip => self.turn = self.turn.flip(),
             Cmd::Play if self.picture.moving.is_some() => self.paused = !self.paused,
             Cmd::SaveCopy => {
-                if let Some(to) = crate::files::ask_where_to_save(hwnd, "Picture.png") {
-                    let p = self.pixels_as_seen();
+                let p = self.pixels_as_seen();
+                let hwnd = hwnd.0 as isize;
+                crate::app::post_outside(move || {
+                    let hwnd = HWND(hwnd as *mut _);
+                    let Some(to) = crate::files::ask_where_to_save(hwnd, "Picture.png") else { return };
                     std::thread::spawn(move || {
                         let ok = save(&p, &to);
                         crate::app::post(move |a| {
@@ -569,7 +572,7 @@ impl View for PictureView {
                             })
                         });
                     });
-                }
+                });
             }
             _ => return false,
         }

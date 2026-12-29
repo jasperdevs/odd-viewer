@@ -74,11 +74,9 @@ impl Store {
         self.inside.lock().unwrap().kept.remove(path);
     }
 
-    pub fn is_old(&self, path: &Path) -> bool {
-        self.inside.lock().unwrap().kept.get(path).is_some_and(|k| {
-            let now = changed(path);
-            now.is_some() && k.changed != now
-        })
+    /// When the file was saved that is kept here.
+    pub fn when(&self, path: &Path) -> Option<SystemTime> {
+        self.inside.lock().unwrap().kept.get(path)?.changed
     }
 
     fn work(&self) {

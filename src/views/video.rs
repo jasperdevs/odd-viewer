@@ -106,7 +106,9 @@ impl VideoView {
     }
 
     pub fn playing(&self) -> bool {
-        !self.now.paused && !self.now.ended && !self.now.idle && self.now.trouble.is_none()
+        // Asked directly, because nothing is drawn while the window is minimized.
+        let n = self.player.now();
+        !n.paused && !n.ended && !n.idle && n.trouble.is_none()
     }
 
     fn jump(&mut self, to: f64, exact: bool) {
@@ -492,9 +494,15 @@ impl View for VideoView {
                 self.subtitles_off = *i == 0;
             }
             Cmd::SubtitleFile => {
-                if let Some(p) = crate::files::ask_for_files(hwnd).first() {
-                    self.player.tell(&["sub-add", &p.to_string_lossy(), "select"]);
-                }
+                let hwnd = hwnd.0 as isize;
+                crate::app::post_outside(move || {
+                    let all = crate::files::ask_for_files(HWND(hwnd as *mut _));
+                    crate::app::post(move |a| {
+                        if let (Some(p), Some(v)) = (all.first(), a.player()) {
+                            v.tell(&["sub-add", &p.to_string_lossy(), "select"]);
+                        }
+                    });
+                });
             }
             Cmd::Repeat => {
                 let on = !self.now.repeat;
@@ -517,13 +525,25 @@ impl View for VideoView {
             Cmd::SaveFrame => {
                 let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 let at = time_words(self.time()).replace(':', ".");
-                if let Some(mut to) = crate::files::ask_where_to_save(hwnd, &format!("{name} {at}.png")) {
-                    if to.extension().is_none() {
-                        to.set_extension("png");
+                // The picture you see now, not the one that is there when you have found a folder.
+                let hwnd = hwnd.0 as isize;
+                let first = std::env::temp_dir().join(format!("oddviewer-frame-{}.png", std::process::id()));
+                let _ = std::fs::remove_file(&first);
+                self.player.tell(&["screenshot-to-file", &first.to_string_lossy(), "video"]);
+                crate::app::post_outside(move || {
+                    let to = crate::files::ask_where_to_save(HWND(hwnd as *mut _), &format!("{name} {at}.png"));
+                    let ok = to.map(|mut to| {
+                        if to.extension().is_none() {
+                            to.set_extension("png");
+                        }
+                        std::fs::copy(&first, &to).is_ok()
+                    });
+                    let _ = std::fs::remove_file(&first);
+                    if let Some(ok) = ok {
+                        let words = if ok { "Picture saved" } else { "Not saved. Choose another folder." };
+                        crate::app::post(move |a| a.say(words));
                     }
-                    self.player.tell(&["screenshot-to-file", &to.to_string_lossy(), "video"]);
-                    self.tell("Picture saved".into());
-                }
+                });
             }
             _ => return false,
         }

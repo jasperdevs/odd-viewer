@@ -41,7 +41,7 @@ It looks into a file before it believes the name. A file it does not know is sho
 | Ask before deleting | Files go to the Recycle Bin either way. | `ask-delete` |
 | Size | How large a picture is when it opens. | `zoom` |
 | Keep the size | The next picture opens at the same size and place. | `keep-zoom` |
-| Mouse wheel | Hold Ctrl for the other one. | `wheel` |
+| Mouse wheel | With Ctrl it always changes the size. | `wheel` |
 | Sharp points | Small pictures stay sharp when they are made very large. | `sharp` |
 | Checkers | Show where a picture is see-through. | `checkers` |
 | Time for each picture | Press S or F5 to start. | `slide-seconds` |

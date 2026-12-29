@@ -175,7 +175,7 @@ const ROWS: &[Row] = &[
         "Looking",
         icons::MOUSE,
         "Mouse wheel",
-        "Hold Ctrl for the other one.",
+        "With Ctrl it always changes the size.",
         Choice("wheel", &[("zoom", "Larger and smaller"), ("next", "Next and previous")]),
     ),
     row(

@@ -709,6 +709,14 @@ impl View for DocumentView {
         None
     }
 
+    fn spot(&self) -> Option<(f64, f64)> {
+        Some((self.top as f64, self.off as f64))
+    }
+
+    fn go_to_spot(&mut self, spot: (f64, f64)) {
+        (self.top, self.off) = ((spot.0 as usize).min(self.blocks.len().saturating_sub(1)), spot.1 as f32);
+    }
+
     fn key(&mut self, key: u16, m: Mods) -> bool {
         let page = self.area.h - 80.0;
         match key {

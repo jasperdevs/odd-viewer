@@ -6,6 +6,7 @@ use crate::settings::Settings;
 use crate::ui::*;
 use crate::view::*;
 use std::collections::HashMap;
+use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
 use windows::Win32::Graphics::DirectWrite::*;
@@ -14,7 +15,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 const PIECE: usize = 4000;
 
 pub struct Lines {
-    pub text: Vec<u8>,
+    pub text: Arc<Vec<u8>>,
     starts: Vec<u32>,
     /// Pieces that go on with the line before, in order.
     pieces: Vec<u32>,
@@ -24,7 +25,7 @@ pub struct Lines {
 
 impl Lines {
     pub fn new(text: Vec<u8>, encoding: &'static str) -> Lines {
-        let mut l = Lines { text, starts: vec![0], pieces: vec![], encoding, longest: 0 };
+        let mut l = Lines { text: Arc::new(text), starts: vec![0], pieces: vec![], encoding, longest: 0 };
         let t = &l.text;
         let mut from = 0;
         let ends = memchr::memchr_iter(b'\n', t).map(|e| (e, e + 1)).chain([(t.len(), usize::MAX)]);
@@ -288,13 +289,10 @@ impl TextView {
         }
         // Not past the end.
         let (mut i, mut have) = (self.lines.len(), 0.0);
-        let room = self.area.h - 24.0;
+        let room = self.area.h - 72.0;
         while i > 0 && have < room {
             i -= 1;
             have += self.height(st, i);
-            if i < self.top {
-                break;
-            }
         }
         let over = (have - room).max(0.0);
         if i > self.top {
@@ -367,7 +365,28 @@ impl TextView {
     }
 
     fn find(&mut self) {
-        self.found = find_all(&self.lines.text, &self.field.text, 100_000);
+        // Beside the window when there is a lot, and only the newest search counts.
+        if self.lines.text.len() > 8 << 20 {
+            let (text, what, name) = (self.lines.text.clone(), self.field.text.clone(), self.name.clone());
+            std::thread::spawn(move || {
+                let found = find_all(&text, &what, 100_000);
+                crate::app::post(move |a| {
+                    if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<TextView>())
+                        && v.field.text == what
+                        && v.name == name
+                        && Arc::ptr_eq(&v.lines.text, &text)
+                    {
+                        v.show_found(found);
+                    }
+                });
+            });
+            return;
+        }
+        self.show_found(find_all(&self.lines.text, &self.field.text, 100_000));
+    }
+
+    fn show_found(&mut self, found: Vec<usize>) {
+        self.found = found;
         let here = self.lines.range(self.top).start;
         self.at = self.found.partition_point(|f| *f < here).min(self.found.len().saturating_sub(1));
         self.go_to_found();
@@ -624,7 +643,7 @@ impl View for TextView {
         if m.ctrl {
             return Some(Cmd::SetText("text-size".into(), other_size(s, dy > 0.0)));
         }
-        let across = if m.shift { dy } else { -dx };
+        let across = if m.shift { dy } else { dx };
         if across != 0.0 && !self.form.2 {
             let most = (self.lines.longest as f32 * self.letter - self.form.0 + 40.0).max(0.0);
             self.left = (self.left - across * 80.0).clamp(0.0, most);
@@ -632,6 +651,16 @@ impl View for TextView {
         }
         self.rest -= dy * self.row * 4.0;
         None
+    }
+
+    fn spot(&self) -> Option<(f64, f64)> {
+        // A log that is read at its end stays at its end.
+        let end = self.top + (self.area.h / self.row.max(1.0)) as usize + 2 >= self.lines.len();
+        Some((if end && self.top > 0 { f64::MAX } else { self.top as f64 }, self.off as f64))
+    }
+
+    fn go_to_spot(&mut self, spot: (f64, f64)) {
+        (self.top, self.off) = ((spot.0 as usize).min(self.lines.len() - 1), spot.1 as f32);
     }
 
     fn key(&mut self, key: u16, m: Mods) -> bool {

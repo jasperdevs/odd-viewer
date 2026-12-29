@@ -258,6 +258,11 @@ pub trait View {
     fn is_dark(&self) -> bool {
         false
     }
+    /// Where it stands, for when the file is opened again.
+    fn spot(&self) -> Option<(f64, f64)> {
+        None
+    }
+    fn go_to_spot(&mut self, _spot: (f64, f64)) {}
     /// The picture lies under the window and not in it.
     fn has_hole(&self) -> bool {
         false

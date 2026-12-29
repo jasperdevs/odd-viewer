@@ -343,7 +343,15 @@ impl View for ListView {
         None
     }
 
-    fn key(&mut self, key: u16, _m: Mods) -> bool {
+    fn key(&mut self, key: u16, m: Mods) -> bool {
+        // Letters look for a name here. And what is inside an archive can't be deleted: it would be the archive.
+        if !m.ctrl && !m.alt && (0x30..=0x5a).contains(&key) {
+            return true;
+        }
+        if key == 0x2e {
+            crate::app::post(|a| a.say("Files in here can't be deleted from OddViewer"));
+            return true;
+        }
         let n = self.lines.len();
         if n == 0 {
             return false;

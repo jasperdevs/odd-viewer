@@ -30,8 +30,11 @@ pub struct PdfView {
     lock: Field,
     wrong: bool,
     trying: bool,
+    focused: bool,
     turn: u8,
     fit: Fit,
+    /// Where to stand once it is known how large the pages are.
+    come_back: Option<f64>,
     zoom: f32,
     /// From the top of the first page, and from the middle, in units of the window.
     y: f64,
@@ -107,6 +110,8 @@ impl PdfView {
             lock: secret(),
             wrong: password.is_some(),
             trying: false,
+            focused: false,
+            come_back: None,
             turn: 0,
             fit: Fit::Width,
             zoom: 1.0,
@@ -278,7 +283,8 @@ impl PdfView {
         let words = if self.wrong { "That is not the password. Try again." } else { "Type its password to open it." };
         st.pen.p.text(st.pen.g, words, TEXT, rect(a.x, y + 32.0, a.w, 20.0), Align::Center, t.quiet);
         let f = rect(x, y + 68.0, w - 104.0, 32.0);
-        if !self.trying && st.pen.ui.focus == 0 {
+        if !self.trying && !self.focused {
+            self.focused = true;
             st.pen.ui.focus = id("password");
             st.pen.ui.again = true;
         }
@@ -476,6 +482,9 @@ impl View for PdfView {
             self.y = if first { 0.0 } else { self.tops[i] + part * self.size(i).1 as f64 * z as f64 };
         }
         self.lay();
+        if let Some(y) = self.come_back.take() {
+            self.y = y * self.zoom as f64;
+        }
         if self.selecting {
             let (x, y) = self.mouse;
             let out = if y < st.area.y { y - st.area.y } else { (y - st.area.bottom()).max(0.0) };
@@ -678,11 +687,19 @@ impl View for PdfView {
             self.fit = Fit::Free;
             self.zoom_to(self.zoom * 1.2f32.powf(dy), x, y);
         } else if m.shift || dx != 0.0 {
-            self.x += if m.shift { -dy } else { dx } * 90.0;
+            self.x -= if m.shift { dy } else { dx } * 90.0;
         } else {
             self.rest -= dy as f64 * 100.0;
         }
         None
+    }
+
+    fn spot(&self) -> Option<(f64, f64)> {
+        self.pdf.as_ref().map(|_| (self.y / self.zoom.max(0.01) as f64, self.turn as f64))
+    }
+
+    fn go_to_spot(&mut self, spot: (f64, f64)) {
+        (self.come_back, self.turn) = (Some(spot.0), spot.1 as u8);
     }
 
     fn key(&mut self, key: u16, m: Mods) -> bool {

@@ -350,11 +350,19 @@ impl View for GridView {
             return Some(Cmd::SetText("text-size".into(), other_size(s, dy > 0.0)));
         }
         if m.shift || dx != 0.0 {
-            self.left -= if m.shift { dy * 90.0 } else { -dx * 90.0 };
+            self.left -= if m.shift { dy } else { dx } * 90.0;
         } else {
             self.rest -= dy as f64 * 3.0;
         }
         None
+    }
+
+    fn spot(&self) -> Option<(f64, f64)> {
+        Some((self.top, self.left as f64))
+    }
+
+    fn go_to_spot(&mut self, spot: (f64, f64)) {
+        (self.top, self.left) = (spot.0, spot.1 as f32);
     }
 
     fn key(&mut self, key: u16, m: Mods) -> bool {

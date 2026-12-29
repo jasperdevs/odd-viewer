@@ -66,6 +66,8 @@ pub fn close_all() {
     }
 }
 
+static CHECKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 static OUTSIDE: Mutex<VecDeque<Box<dyn FnOnce() + Send>>> = Mutex::new(VecDeque::new());
 
 /// Runs on the thread of the window, but while nothing of it is in use. For dialogs of Windows, which turn messages.
@@ -120,6 +122,8 @@ struct Question {
     text: String,
     button: &'static str,
     cmd: Cmd,
+    /// The file it is about, whatever is opened while it asks.
+    path: PathBuf,
 }
 
 /// Where you come back to: the list stands there as you left it.
@@ -176,6 +180,14 @@ pub struct App {
     last_check: Instant,
     pub test: Option<crate::testing::Test>,
     pub started: Instant,
+    folder_changed: Option<std::time::SystemTime>,
+    /// Where the view stood before the same file is opened again.
+    spot: Option<(f64, f64)>,
+    how: views::As,
+    /// The turn that the small picture inside a photo was shown for.
+    quick_turn: u64,
+    /// Small steps of a touchpad, until they are as much as one of a wheel.
+    wheel_sum: f32,
     pub first_picture: Option<Duration>,
     pub paint_times: Vec<f32>,
 }
@@ -308,6 +320,11 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             active: true,
             awake: false,
             changed: None,
+            folder_changed: None,
+            spot: None,
+            how: views::As::Itself,
+            quick_turn: 0,
+            wheel_sum: 0.0,
             last_check: Instant::now(),
             test: test.map(|t| crate::testing::Test::new(&t)),
             started,
@@ -381,7 +398,7 @@ fn turn_messages(ready: impl Fn(&mut App) -> bool) {
             let wait = with(|a| {
                 a.jobs();
                 if !ready(a) {
-                    return 5;
+                    return if views::settings::welcoming() { 100 } else { 5 };
                 }
                 a.tick();
                 if a.dirty || a.next.is_some_and(|n| n <= Instant::now()) {
@@ -467,6 +484,21 @@ impl App {
                     self.dirty = true;
                     return done;
                 }
+                // While you hold the title bar, Windows turns the messages itself.
+                WM_ENTERSIZEMOVE => {
+                    SetTimer(Some(self.hwnd), 1, 15, None);
+                }
+                WM_EXITSIZEMOVE => {
+                    let _ = KillTimer(Some(self.hwnd), 1);
+                }
+                WM_TIMER if w.0 == 1 => {
+                    self.jobs();
+                    if self.dirty || self.next.is_some_and(|n| n <= Instant::now()) {
+                        self.paint();
+                    }
+                    return done;
+                }
+                WM_SYSCHAR if w.0 == VK_RETURN.0 as usize => return done,
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => self.restyle(),
                 WM_ACTIVATE => {
                     self.active = w.0 as u16 != 0;
@@ -715,9 +747,11 @@ impl App {
             t.step(self);
             self.test = Some(t);
         }
+        let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
         if let Some(since) = self.slides {
             let wait = self.s.number("slide-seconds").max(1.0);
-            if since.elapsed().as_secs_f32() >= wait && self.pending.is_none() {
+            let looks = self.question.is_none() && self.menu.is_none() && !minimized;
+            if since.elapsed().as_secs_f32() >= wait && self.pending.is_none() && looks {
                 self.slides = Some(Instant::now());
                 self.step(1);
             }
@@ -727,8 +761,8 @@ impl App {
             self.look_for_changes();
         }
         // The screen stays on while something plays.
-        let awake = self.slides.is_some()
-            || self.view.as_mut().is_some_and(|v| {
+        let awake = !minimized && self.slides.is_some()
+            || !minimized && self.view.as_mut().is_some_and(|v| {
                 v.as_any().downcast_ref::<VideoView>().is_some_and(|v| v.playing() && !matches!(self.kind, Kind::Audio))
             });
         if awake != self.awake {
@@ -746,23 +780,32 @@ impl App {
         if matches!(self.kind, Kind::Video | Kind::Audio | Kind::Folder) || self.pending.is_some() {
             return;
         }
+        // One at a time: a drive that sleeps or is gone lets each of them wait.
+        if CHECKING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let known = self.changed.clone().filter(|c| c.0 == p).map(|c| c.1);
+        let folder = self.list_folder.clone().zip(self.folder_changed);
+        let turn = self.turn;
         std::thread::spawn(move || {
-            let now = store::changed(&p);
-            post(move |a| {
-                if a.path.as_ref() != Some(&p) {
-                    return;
-                }
-                let Some(now) = now else { return };
-                match &a.changed {
-                    Some((q, t)) if *q == p && *t == now => {}
-                    Some((q, _)) if *q == p => {
-                        a.changed = Some((p.clone(), now));
+            let file = known.is_some_and(|k| store::changed(&p).is_some_and(|now| now != k));
+            let around = folder.is_some_and(|(f, k)| store::changed(&f).is_some_and(|now| now != k));
+            CHECKING.store(false, Ordering::SeqCst);
+            if file || around {
+                post(move |a| {
+                    if a.turn != turn || a.pending.is_some() {
+                        return;
+                    }
+                    if around {
+                        a.read_folder(p.clone());
+                    }
+                    if file {
                         a.store.forget(&p);
+                        a.changed = None;
                         a.reopen();
                     }
-                    _ => a.changed = Some((p, now)),
-                }
-            });
+                });
+            }
         });
     }
 
@@ -772,7 +815,11 @@ impl App {
         let path = std::path::absolute(&path).unwrap_or(path);
         self.leave_view();
         self.turn += 1;
-        self.menu = None;
+        (self.menu, self.question) = (None, None);
+        self.wheel_sum = 0.0;
+        if self.path.as_ref() != Some(&path) {
+            (self.spot, self.how) = (None, views::As::Itself);
+        }
         self.pending = Some(Instant::now());
         self.dirty = true;
         if self.book.as_ref().is_some_and(|b| !b.1.contains(&path)) {
@@ -797,7 +844,10 @@ impl App {
                     std::thread::sleep(Duration::from_millis(60));
                     if let Some(p) = decode::quick_look(&path) {
                         post(move |a| {
-                            if a.turn == turn && a.pending.is_some() {
+                            // The small one can't stand at a size or place that is meant for the large one.
+                            let plain = !a.s.yes("keep-zoom") && a.s.text("zoom") == "fit";
+                            if a.turn == turn && a.pending.is_some() && plain {
+                                a.quick_turn = turn;
                                 a.show(Box::new(PictureView::new(Arc::new(p), true)));
                                 a.pending = Some(Instant::now());
                             }
@@ -818,6 +868,15 @@ impl App {
     }
 
     fn load(path: PathBuf, kind: Kind, turn: u64, how: views::As) {
+        // From before it is read. If it is saved in the meantime, that is noticed.
+        if let Some(when) = store::changed(&path) {
+            let p = path.clone();
+            post(move |a| {
+                if a.turn == turn {
+                    a.changed = Some((p, when));
+                }
+            });
+        }
         if kind == Kind::Picture && how == views::As::Itself {
             return post(move |a| {
                 if a.turn == turn {
@@ -872,10 +931,11 @@ impl App {
         }
     }
 
+    /// The same file again, at the same place and in the same way.
     fn reopen(&mut self) {
-        if let Some(p) = self.path.clone() {
-            self.open(p);
-        }
+        let Some(p) = self.path.clone() else { return };
+        self.spot = self.view.as_ref().and_then(|v| v.spot());
+        if self.how == views::As::Itself { self.open(p) } else { self.open_as(self.how) }
     }
 
     /// The same file in another way: as text, as bytes.
@@ -883,6 +943,7 @@ impl App {
         let Some(p) = self.path.clone() else { return };
         self.leave_view();
         self.turn += 1;
+        self.how = how;
         self.pending = Some(Instant::now());
         let (turn, kind) = (self.turn, self.kind);
         std::thread::spawn(move || Self::load(p, kind, turn, how));
@@ -948,6 +1009,9 @@ impl App {
         {
             new.keep_place(old);
         }
+        if let Some(spot) = self.spot.take() {
+            v.go_to_spot(spot);
+        }
         self.view = Some(v);
         self.pending = None;
         self.dirty = true;
@@ -968,8 +1032,11 @@ impl App {
             Some(State::Ready(p)) => {
                 self.pending = None;
                 self.dirty = true;
+                self.changed = self.store.when(path).map(|w| (path.to_owned(), w));
+                self.last_check = Instant::now() - Duration::from_secs(9);
                 if let Some(v) = self.view.as_mut().and_then(|v| v.as_any().downcast_mut::<PictureView>())
                     && v.quick
+                    && self.quick_turn == self.turn
                 {
                     v.sharpen(p);
                     return self.disk_facts = None;
@@ -985,13 +1052,15 @@ impl App {
                 }
                 decode::Trouble::Unknown => {
                     // Its name may lie.
-                    let real = files::kind_by_content(&files::head(path, 4096).unwrap_or_default());
                     let (p, turn) = (path.to_owned(), self.turn);
-                    if matches!(real, Kind::Picture | Kind::Other) {
-                        self.trouble(turn, "This picture can't be opened", decode::DAMAGED);
-                    } else {
-                        std::thread::spawn(move || Self::load(p, real, turn, views::As::Itself));
-                    }
+                    std::thread::spawn(move || {
+                        let real = files::kind_by_content(&files::head(&p, 4096).unwrap_or_default());
+                        if matches!(real, Kind::Picture | Kind::Other) {
+                            post(move |a| a.trouble(turn, "This picture can't be opened", decode::DAMAGED));
+                        } else {
+                            Self::load(p, real, turn, views::As::Itself);
+                        }
+                    });
                 }
             },
             None => {}
@@ -1021,13 +1090,30 @@ impl App {
     fn look_beside(&mut self, path: &Path) {
         let folder = path.parent().map(|p| p.to_owned());
         let inside = self.list.iter().any(|p| p == path);
-        if (self.list_folder == folder && inside) || path.is_dir() {
+        // Files that were dropped together, or found by a search, come from many folders and stay together.
+        if inside {
             return;
         }
         self.list.clear();
-        self.list_folder = folder.clone();
-        let path = path.to_owned();
+        self.list_folder = folder;
+        self.read_folder(path.to_owned());
+    }
+
+    fn read_folder(&mut self, path: PathBuf) {
+        let folder = path.parent().map(|p| p.to_owned());
+        self.folder_changed = None;
         let _ = std::thread::Builder::new().name("folder".into()).spawn(move || unsafe {
+            if path.is_dir() {
+                return;
+            }
+            if let Some(when) = folder.as_deref().and_then(store::changed) {
+                let f = folder.clone();
+                post(move |a| {
+                    if a.list_folder == f {
+                        a.folder_changed = Some(when);
+                    }
+                });
+            }
             let kind = files::kind_by_name(&path).unwrap_or_else(|| files::kind(&path));
             let list = files::beside(&path, kind);
             let (f, l) = (folder.clone(), list);
@@ -1041,8 +1127,14 @@ impl App {
         });
     }
 
-    fn take_list(&mut self, folder: Option<PathBuf>, list: Vec<PathBuf>) {
+    fn take_list(&mut self, folder: Option<PathBuf>, mut list: Vec<PathBuf>) {
         if self.list_folder == folder {
+            // What you look at was taken away: the ones beside it are still its neighbors.
+            if let (Some(p), Some(i)) = (&self.path, self.index())
+                && !list.contains(p)
+            {
+                list.insert(i.min(list.len()), p.clone());
+            }
             self.list = list;
             if self.kind == Kind::Picture {
                 self.want_pictures();
@@ -1229,7 +1321,15 @@ impl App {
         let m = window::mods();
         let c = self.view.as_mut().and_then(|v| v.wheel(x, y, dx, dy, m, &self.s));
         if let Some(c) = c {
-            self.run(c);
+            let d = dx + dy;
+            if self.wheel_sum * d < 0.0 {
+                self.wheel_sum = 0.0;
+            }
+            self.wheel_sum += d;
+            if self.wheel_sum.abs() >= 1.0 {
+                self.wheel_sum = 0.0;
+                self.run(c);
+            }
         }
     }
 
@@ -1259,7 +1359,7 @@ impl App {
             }
             return true;
         }
-        if self.ui.in_field() && !matches!(k, VK_TAB | VK_ESCAPE | VK_F3) && !m.alt {
+        if self.ui.in_field() && !matches!(k, VK_TAB | VK_ESCAPE | VK_F3 | VK_F11) && !m.alt {
             self.ui.typed.push(Typed::Key(key, m.shift, m.ctrl));
             // Letters come as letters. Only what does something is a key.
             return m.ctrl || !(0x20..=0x5a).contains(&key) || (0x21..=0x2e).contains(&key);
@@ -1320,6 +1420,8 @@ impl App {
             VK_F11 => Cmd::FullScreen,
             VK_F5 => Cmd::Slides,
             VK_F3 => Cmd::FindNext(if m.shift { -1 } else { 1 }),
+            // One press, one file. And none that is not on the screen yet.
+            VK_DELETE if again || self.pending.is_some() => return true,
             VK_DELETE if m.shift => Cmd::DeleteForGood,
             VK_DELETE => Cmd::Delete,
             VK_BACK => Cmd::Back,
@@ -1356,6 +1458,7 @@ impl App {
                 ('0', true) | ('`', true) => Cmd::Fit,
                 ('1', true) => Cmd::ZoomTo(1.0),
                 ('I', _) => Cmd::Info,
+                ('C', false) if !video => return false,
                 (_, true) => return false,
                 ('F', _) => Cmd::FullScreen,
                 ('R', _) => Cmd::Turn(if m.shift { -1 } else { 1 }),
@@ -1366,6 +1469,7 @@ impl App {
                 ('L', _) => Cmd::Seek(10.0),
                 ('C', _) => Cmd::Subtitle(-1),
                 ('W', _) => Cmd::Wrap,
+                ('S', _) => Cmd::Slides,
                 _ => return false,
             },
         };
@@ -1394,8 +1498,11 @@ impl App {
         let path = self.path.clone();
         match c {
             Cmd::Open => {
-                let all = files::ask_for_files(self.hwnd);
-                self.dropped(all);
+                let hwnd = self.hwnd.0 as isize;
+                post_outside(move || {
+                    let all = files::ask_for_files(HWND(hwnd as *mut _));
+                    post(move |a| a.dropped(all));
+                });
             }
             Cmd::OpenPath(p) => {
                 self.back.clear();
@@ -1498,6 +1605,7 @@ impl App {
                     });
                 });
             }
+            Cmd::Delete | Cmd::DeleteForGood if self.kind == Kind::Folder || self.path.is_none() => {}
             Cmd::Delete => {
                 if self.s.yes("ask-delete") {
                     self.question = Some(Question {
@@ -1505,6 +1613,7 @@ impl App {
                         text: format!("{} goes to the Recycle Bin.", self.name()),
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "".into()),
+                        path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
                 } else {
@@ -1518,11 +1627,18 @@ impl App {
                         text: format!("{} does not go to the Recycle Bin and can't be put back.", self.name()),
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "for good".into()),
+                        path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
                 }
             }
-            Cmd::SetText(what, how) if what == "delete" => self.delete(how == "for good"),
+            Cmd::SetText(what, how) if what == "delete" => {
+                // What you were asked about, and nothing else.
+                let asked = self.question.take().map(|q| q.path);
+                if asked.is_some() && asked == self.path {
+                    self.delete(how == "for good");
+                }
+            }
             Cmd::SetText(name, value) => {
                 self.s.set(&name, &value);
                 self.restyle();
@@ -1547,7 +1663,10 @@ impl App {
             }
             Cmd::AsText => self.open_as(views::As::Text),
             Cmd::AsBytes => self.open_as(views::As::Bytes),
-            Cmd::AsPicture => self.reopen(),
+            Cmd::AsPicture => {
+                self.how = views::As::Itself;
+                self.reopen();
+            }
             Cmd::Link(to) => {
                 // Only what opens in a browser or a mail program. A file could start a program.
                 if ["http://", "https://", "mailto:"].iter().any(|s| to.starts_with(s)) {
@@ -1570,7 +1689,7 @@ impl App {
     }
 
     fn delete(&mut self, for_good: bool) {
-        let Some(p) = self.path.clone().filter(|p| p.is_file()) else { return };
+        let Some(p) = self.path.clone().filter(|_| self.kind != Kind::Folder) else { return };
         if p.starts_with(crate::archive::place()) {
             return self.say("This file is inside an archive");
         }
@@ -1784,8 +1903,15 @@ impl App {
             let r = rect(area.right(), area.y, whole.w - area.right(), area.h);
             if self.disk_facts.as_ref().map(|f| &f.0) != self.path.as_ref() {
                 let p = self.path.clone().unwrap_or_default();
-                let m = std::fs::metadata(&p).ok();
-                self.disk_facts = Some((p, m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok())));
+                self.disk_facts = Some((p.clone(), 0, None));
+                std::thread::spawn(move || {
+                    let Ok(m) = std::fs::metadata(&p) else { return };
+                    post(move |a| {
+                        if a.disk_facts.as_ref().is_some_and(|f| f.0 == p) {
+                            a.disk_facts = Some((p, m.len(), m.modified().ok()));
+                        }
+                    });
+                });
             }
             let own = self.view.as_ref().map(|v| v.facts()).unwrap_or_default();
             facts(&mut pen, r, self.disk_facts.as_ref().unwrap(), own, cmds);
@@ -1828,7 +1954,6 @@ impl App {
             let red = if t.contrast { (t.accent, t.on_accent) } else { red };
             if pen.button_in("answer", q.button, rect(r.right() - 24.0 - 200.0, y, 96.0, 32.0), Some(red)) {
                 cmds.push(q.cmd.clone());
-                cmds.insert(0, Cmd::SetText("".into(), "".into()));
             }
             if pen.button("cancel", "Cancel", rect(r.right() - 24.0 - 96.0, y, 96.0, 32.0), false) {
                 cmds.insert(0, Cmd::SetText("".into(), "".into()));
