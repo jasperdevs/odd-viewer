@@ -58,6 +58,14 @@ pub fn post(job: impl FnOnce(&mut App) + Send + 'static) {
     wake();
 }
 
+/// Ends the program as if the window had been closed.
+pub fn close_all() {
+    let hwnd = HWND(WINDOW.load(Ordering::SeqCst) as *mut _);
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+}
+
 static OUTSIDE: Mutex<VecDeque<Box<dyn FnOnce() + Send>>> = Mutex::new(VecDeque::new());
 
 /// Runs on the thread of the window, but while nothing of it is in use. For dialogs of Windows, which turn messages.

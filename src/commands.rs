@@ -5,6 +5,9 @@ use std::time::Instant;
 
 pub fn run() -> Option<i32> {
     let started = Instant::now();
+    if crate::update::called_by_setup() {
+        return None;
+    }
     let mut args = std::env::args_os().skip(1);
     let mut first = args.next();
     let mut test = None;

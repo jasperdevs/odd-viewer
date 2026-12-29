@@ -8,7 +8,7 @@ use crate::theme::*;
 use crate::ui::*;
 use crate::view::*;
 use crate::window::{self, TITLE_BAR};
-use crate::{files, register};
+use crate::{files, register, update};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
@@ -24,6 +24,7 @@ use windows::core::*;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROJECT: &str = "https://github.com/jasperdevs/odd-viewer";
+const RELEASES: &str = "https://github.com/jasperdevs/odd-viewer/releases/latest";
 const SMALLTITLE: f32 = 220.0;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -33,6 +34,8 @@ enum Does {
     Backup,
     Restore,
     Reset,
+    Look,
+    Get,
     Go(&'static str),
 }
 
@@ -45,6 +48,7 @@ enum Control {
     /// The whole row is a button that leads somewhere.
     Link(Does),
     Keys(&'static str),
+    Updates,
 }
 
 struct Row {
@@ -255,13 +259,14 @@ const ROWS: &[Row] = &[
     key("Videos and sounds", "Subtitles", "C"),
     key("PDFs", "Next and previous page", "Page Down, Page Up"),
     key("PDFs", "Go to a page", "Ctrl+G"),
+    row(5, "Updates", icons::UPDATE, "Newer version", "", Updates),
     row(
         5,
         "Updates",
-        icons::UPDATE,
-        "Newest version",
-        "See on GitHub what is new, and get it there.",
-        Link(Does::Go("https://github.com/jasperdevs/odd-viewer/releases/latest")),
+        icons::INFO,
+        "What's new",
+        "Everything that changed, version by version.",
+        Link(Does::Go("https://github.com/jasperdevs/odd-viewer/blob/main/CHANGELOG.md")),
     ),
     row(
         5,
@@ -358,6 +363,11 @@ pub fn open(_owner: HWND, g: Rc<Gfx>) {
 
 pub fn welcome(g: Rc<Gfx>) {
     let _ = make(g, What::Welcome);
+}
+
+/// Draws once more, because something happened in the background.
+pub fn again() {
+    with(|s| s.dirty = true);
 }
 
 /// Something was changed in the other window.
@@ -847,6 +857,8 @@ impl Side {
                 }
                 self.tell();
             }
+            Does::Look => update::look(),
+            Does::Get => update::get(),
             Does::Go(to) => drop(files::run(to, "")),
         }
     }
@@ -1125,12 +1137,23 @@ impl Side {
             pen.p.text(pen.g, k, TEXT, rect(x + w * 0.5, y, w * 0.5 - 16.0, 40.0), Align::Right, t.quiet);
             return 40.0;
         }
+        let news = update::state();
+        let says = match (&r.control, &news) {
+            (Updates, update::State::Quiet) => "See if there is one. OddViewer never looks by itself.".to_string(),
+            (Updates, update::State::Looking) => "Looking...".into(),
+            (Updates, update::State::Newest) => format!("There is none. {VERSION} is the newest."),
+            (Updates, update::State::There(v)) => format!("{v} is there. OddViewer closes and opens again."),
+            (Updates, update::State::Getting) => "Getting it. OddViewer opens again when it is done.".into(),
+            (Updates, update::State::Alone) => "This copy was unpacked by hand. Get the new one on GitHub.".into(),
+            (Updates, update::State::NoAnswer) => "GitHub does not answer. Are you online?".into(),
+            _ => r.text.to_string(),
+        };
         let words =
             |v: &str, all: &[(&str, &str)]| all.iter().find(|a| a.0 == v).map_or(v.to_string(), |a| a.1.to_string());
         let need = match &r.control {
             Switch(_) | State(_) => 92.0,
             Choice(_, all) => all.iter().map(|a| pen.g.width(a.1, TEXT)).fold(0.0, f32::max) + 52.0,
-            Button(..) => 96.0,
+            Button(..) | Updates => 96.0,
             _ => 24.0,
         }
         .min(w * 0.5);
@@ -1139,7 +1162,7 @@ impl Side {
         let left = if icon && !below { 56.0 } else { 16.0 };
         let icon = icon && !below;
         let room = if below { w - 32.0 } else { w - left - need - 32.0 };
-        let high = pen.g.height(r.text, SMALL, room);
+        let high = pen.g.height(&says, SMALL, room);
         let own = (high + 20.0 + 2.0 + 28.0).max(68.0).round();
         let h = if below { own + 32.0 } else { own };
         let b = rect(x, y, w, h);
@@ -1172,7 +1195,7 @@ impl Side {
         }
         let ty = y + ((own - 22.0 - high) / 2.0).round();
         pen.p.text(pen.g, r.title, TEXT, rect(x + left, ty, room, 20.0), Align::Left, t.text);
-        pen.p.lines(pen.g, r.text, SMALL, rect(x + left, ty + 22.0, room, high), Align::Left, t.quiet);
+        pen.p.lines(pen.g, &says, SMALL, rect(x + left, ty + 22.0, room, high), Align::Left, t.quiet);
         if hidden && !pen.ui.ring {
             return h;
         }
@@ -1211,6 +1234,17 @@ impl Side {
                 }
             }
             Link(_) => pen.p.icon(pen.g, icons::RIGHT, 12.0, rect(right - 16.0, y, 16.0, h), t.quiet),
+            Updates => {
+                let (text, d) = match news {
+                    update::State::Looking | update::State::Getting => return h,
+                    update::State::There(_) => ("Install", Does::Get),
+                    update::State::Alone => ("GitHub", Does::Go(RELEASES)),
+                    _ => ("Look", Does::Look),
+                };
+                if pen.button(&name, text, c, false) {
+                    *asked = Some(d);
+                }
+            }
             Keys(_) => {}
         }
         h
@@ -1264,7 +1298,7 @@ fn focused(pen: &Pen, i: usize) -> bool {
 }
 
 /// Runs when nothing of this window is in use any more.
-fn later(f: impl FnOnce() + Send + 'static) {
+pub fn later(f: impl FnOnce() + Send + 'static) {
     crate::app::post_outside(f);
 }
 

@@ -22,3 +22,4 @@ mod ui;
 mod view;
 mod views;
 mod window;
+mod update;

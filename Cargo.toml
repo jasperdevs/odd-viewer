@@ -38,6 +38,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2-
 calamine = "0.41"
 hayro-jpeg2000 = { version = "0.6", default-features = false, features = ["std", "simd"] }
 serde_json = "1"
+velopack = "0.0.1298"
 
 [dependencies.windows]
 version = "0.62.2"
