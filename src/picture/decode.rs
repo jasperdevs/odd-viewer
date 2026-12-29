@@ -62,7 +62,10 @@ pub fn size_of(data: &[u8]) -> Option<(u32, u32)> {
         return Some(if turned { (h, w) } else { (w, h) });
     }
     let known = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
-    known.or_else(|| memory(data.to_vec()).map(|p| (p.w, p.h)))
+    known.or_else(|| {
+        let p = bytes(data.to_vec(), Path::new("")).ok()?;
+        Some(if p.turn.quarter % 2 == 1 { (p.h, p.w) } else { (p.w, p.h) })
+    })
 }
 
 pub fn why(e: &std::io::Error) -> String {

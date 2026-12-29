@@ -650,6 +650,15 @@ impl Pdf {
     }
 }
 
+/// All text, page by page. For the command in the terminal.
+pub fn all_text(path: &Path) -> std::result::Result<Vec<String>, Trouble> {
+    let mut d = Doc::open(path, None)?;
+    let _one = one();
+    let out = (0..d.sizes.len()).map(|i| text_of(&d.letters(i))).collect();
+    drop(_one);
+    Ok(out)
+}
+
 impl Drop for Pdf {
     fn drop(&mut self) {
         self.shared.asked.lock().unwrap().stop = true;
@@ -657,7 +666,6 @@ impl Drop for Pdf {
     }
 }
 
-/// Used to look at pages without a window, such as for tests.
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -58,6 +58,14 @@ pub fn post(job: impl FnOnce(&mut App) + Send + 'static) {
     wake();
 }
 
+static OUTSIDE: Mutex<VecDeque<Box<dyn FnOnce() + Send>>> = Mutex::new(VecDeque::new());
+
+/// Runs on the thread of the window, but while nothing of it is in use. For dialogs of Windows, which turn messages.
+pub fn post_outside(job: impl FnOnce() + Send + 'static) {
+    OUTSIDE.lock().unwrap().push_back(Box::new(job));
+    wake();
+}
+
 pub fn beside_program(name: &str) -> PathBuf {
     let exe = std::env::current_exe().unwrap_or_default();
     let p = exe.with_file_name(name);
@@ -68,12 +76,35 @@ pub fn beside_program(name: &str) -> PathBuf {
     exe.ancestors().map(|a| a.join("libs").join(name)).find(|p| p.exists()).unwrap_or(p)
 }
 
-struct Menu {
-    items: Vec<Item>,
-    at: Rect,
-    chosen: usize,
-    since: Instant,
-    scroll: f32,
+pub struct Menu {
+    pub items: Vec<Item>,
+    pub at: Rect,
+    pub chosen: usize,
+    pub since: Instant,
+    pub scroll: f32,
+}
+
+impl Menu {
+    pub fn new(items: Vec<Item>, at: Rect) -> Menu {
+        Menu { items, at, chosen: usize::MAX, since: Instant::now(), scroll: 0.0 }
+    }
+
+    /// What a key does in it. True for the one that chooses.
+    pub fn key(&mut self, k: VIRTUAL_KEY) -> bool {
+        let n = self.items.len();
+        let d = match k {
+            VK_DOWN | VK_TAB => 1,
+            VK_UP => n - 1,
+            _ => return matches!(k, VK_RETURN | VK_SPACE),
+        };
+        for _ in 0..n {
+            self.chosen = if self.chosen >= n { if d == 1 { 0 } else { n - 1 } } else { (self.chosen + d) % n };
+            if self.items[self.chosen].cmd != Cmd::Nothing {
+                break;
+            }
+        }
+        false
+    }
 }
 
 struct Question {
@@ -164,7 +195,7 @@ pub fn hand_over(path: &Path) -> bool {
     }
 }
 
-pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started: Instant) -> Result<()> {
+pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: Instant) -> Result<()> {
     unsafe {
         let _ = OleInitialize(None);
         let s = Settings::load();
@@ -175,7 +206,8 @@ pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started
         });
         std::thread::spawn(|| crate::archive::tidy(false));
         // The file is read while Windows still makes the window.
-        let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
+        let paths: Vec<PathBuf> = paths.into_iter().map(|p| std::path::absolute(&p).unwrap_or(p)).collect();
+        let path = paths.first().cloned();
         let early = path.as_deref().and_then(files::kind_by_name);
         match early {
             Some(Kind::Picture) => {
@@ -272,17 +304,21 @@ pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started
         APP.with(|a| *a.borrow_mut() = Some(app));
         WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
         with(|a| {
-            if let Some(p) = path {
-                a.open(p);
+            if !paths.is_empty() {
+                a.dropped(paths);
             }
             if settings {
                 a.run(Cmd::Settings);
             }
         });
+        if with(|a| a.path.is_none() && !settings && a.test.is_none() && !a.s.yes("welcomed")).unwrap_or(false) {
+            let g = with(|a| a.g.clone()).unwrap();
+            views::settings::welcome(g);
+        }
         // No empty window: it comes with its first picture, or after a moment without it.
         let until = Instant::now() + Duration::from_millis(350);
         turn_messages(|a| {
-            let wait = a.path.is_some() && a.view.is_none() && Instant::now() < until;
+            let wait = (a.path.is_some() && a.view.is_none() && Instant::now() < until) || views::settings::welcoming();
             if !wait && !a.shown {
                 a.shown = true;
                 a.paint();
@@ -316,6 +352,13 @@ fn turn_messages(ready: impl Fn(&mut App) -> bool) {
                 }
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
+            }
+            loop {
+                let job = OUTSIDE.lock().unwrap().pop_front();
+                match job {
+                    Some(j) => j(),
+                    None => break,
+                }
             }
             let wait = with(|a| {
                 a.jobs();
@@ -370,7 +413,7 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     }
 }
 
-fn point(l: LPARAM) -> (i32, i32) {
+pub fn point(l: LPARAM) -> (i32, i32) {
     (l.0 as i16 as i32, (l.0 >> 16) as i16 as i32)
 }
 
@@ -411,6 +454,10 @@ impl App {
                     self.active = w.0 as u16 != 0;
                     self.dirty = true;
                     if self.active {
+                        // Changed from the terminal, or in another window.
+                        if self.s.look_again() {
+                            self.restyle();
+                        }
                         self.last_check = Instant::now() - Duration::from_secs(9);
                     }
                 }
@@ -554,7 +601,17 @@ impl App {
                     return Some(LRESULT(1));
                 }
                 WM_GETOBJECT => {
-                    return crate::views::readable::answer(self.hwnd, w, l, &self.ui.shown);
+                    return crate::views::readable::answer(self.hwnd, w, l, &self.ui);
+                }
+                views::readable::PRESSED => {
+                    let id = w.0 as u64;
+                    if l.0 == 1 {
+                        (self.ui.focus, self.ui.ring) = (id, true);
+                    } else {
+                        self.ui.click(id);
+                    }
+                    self.dirty = true;
+                    return done;
                 }
                 WM_CLOSE => {
                     self.leave_view();
@@ -1167,27 +1224,14 @@ impl App {
             return true;
         }
         if let Some(menu) = &mut self.menu {
-            let n = menu.items.len();
-            let mut go = |d: usize| {
-                for _ in 0..n {
-                    menu.chosen = if menu.chosen >= n { if d == 1 { 0 } else { n - 1 } } else { (menu.chosen + d) % n };
-                    if menu.items[menu.chosen].cmd != Cmd::Nothing {
-                        break;
-                    }
+            if matches!(k, VK_ESCAPE | VK_LEFT) {
+                self.menu = None;
+            } else if menu.key(k) {
+                let c = menu.items.get(menu.chosen).map(|i| i.cmd.clone());
+                self.menu = None;
+                if let Some(c) = c {
+                    self.run(c);
                 }
-            };
-            match k {
-                VK_ESCAPE | VK_LEFT => self.menu = None,
-                VK_DOWN | VK_TAB => go(1),
-                VK_UP => go(n - 1),
-                VK_RETURN | VK_SPACE => {
-                    let c = menu.items.get(menu.chosen).map(|i| i.cmd.clone());
-                    self.menu = None;
-                    if let Some(c) = c {
-                        self.run(c);
-                    }
-                }
-                _ => {}
             }
             return true;
         }
@@ -1456,6 +1500,7 @@ impl App {
             Cmd::SetText(name, value) => {
                 self.s.set(&name, &value);
                 self.restyle();
+                views::settings::refresh();
             }
             Cmd::Info => self.info = !self.info,
             Cmd::Settings => crate::views::settings::open(self.hwnd, self.g.clone()),
@@ -1485,7 +1530,7 @@ impl App {
                     self.say("This link does not lead to a website");
                 }
             }
-            Cmd::Menu(items, at) => self.menu = Some(Menu { items, at, chosen: usize::MAX, since: Instant::now(), scroll: 0.0 }),
+            Cmd::Menu(items, at) => self.menu = Some(Menu::new(items, at)),
             Cmd::More(at) => self.more(at),
             Cmd::Say(s) => self.say(&s),
             _ => self.dirty = true,
@@ -1572,7 +1617,7 @@ impl App {
         let on = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 };
         m.push(Item { on, ..item(icons::PIN, "Stay on top", "Ctrl+T", Cmd::Pin) });
         m.push(item(icons::SETTINGS, "Settings", "Ctrl+,", Cmd::Settings));
-        self.menu = Some(Menu { items: m, at, chosen: usize::MAX, since: Instant::now(), scroll: 0.0 });
+        self.menu = Some(Menu::new(m, at));
         self.dirty = true;
     }
 
@@ -1681,33 +1726,7 @@ impl App {
         let Stage { mut pen, cmds, .. } = st;
         // The title bar
         if !self.full.on.get() {
-            let max = unsafe { IsZoomed(self.hwnd).as_bool() };
-            let buttons = [
-                ("Close", icons::CLOSE, 0),
-                (if max { "Restore" } else { "Maximize" }, if max { icons::RESTORE } else { icons::MAXIMIZE }, 1),
-                ("Minimize", icons::MINIMIZE, 2),
-            ];
-            for (name, icon, i) in buttons {
-                let r = rect(whole.w - (i + 1) as f32 * BUTTON, 0.0, BUTTON, TITLE_BAR);
-                let key = id(("title", i));
-                pen.ui.add(key, r, Role::Button, name);
-                let f = pen.ui.fade(key, (pen.ui.hot == key) as u8 as f32, 80.0);
-                let (ground, ink) = if i == 0 { (rgb(0xc42b1c), t.text.mix(WHITE, f)) } else { (t.hover, t.text) };
-                pen.p.fill(r, ground.alpha(f));
-                pen.p.icon(pen.g, icon, 10.0, r, if self.active { ink } else { t.muted.mix(ink, f) });
-                pen.ring(key, r.inset(3.0), 2.0);
-                if pen.ui.was_clicked(key) {
-                    unsafe {
-                        let what = match i {
-                            0 => SC_CLOSE,
-                            1 if max => SC_RESTORE,
-                            1 => SC_MAXIMIZE,
-                            _ => SC_MINIMIZE,
-                        };
-                        let _ = PostMessageW(Some(self.hwnd), WM_SYSCOMMAND, WPARAM(what as usize), LPARAM(0));
-                    }
-                }
-            }
+            title_buttons(&mut pen, self.hwnd, whole.w, 3, self.active);
             let x = 12.0;
             let name = title;
             let room = whole.w - 3.0 * BUTTON - 24.0;
@@ -1781,6 +1800,7 @@ impl App {
         }
         pen.draw_tip(whole);
         self.ui.end();
+        views::readable::keep(self.hwnd, &self.ui);
         self.surf().end(false)?;
         let shot = if show { None } else { Some(self.surf().read(&self.g)?) };
         if show {
@@ -1874,6 +1894,10 @@ impl App {
         self.dirty = true;
     }
 
+    pub fn gfx(&self) -> Rc<Gfx> {
+        self.g.clone()
+    }
+
     pub fn list_len(&self) -> usize {
         self.list.len()
     }
@@ -1942,7 +1966,33 @@ fn facts(
     pen.p.unclip();
 }
 
-fn draw_menu(pen: &mut Pen, m: &mut Menu, whole: Rect) -> Option<Cmd> {
+/// The buttons of the window: all three, or only the one that closes it.
+pub fn title_buttons(pen: &mut Pen, hwnd: HWND, w: f32, many: usize, active: bool) {
+    let t = pen.t;
+    let max = unsafe { IsZoomed(hwnd).as_bool() };
+    let buttons = [
+        ("Close", icons::CLOSE, SC_CLOSE),
+        if max { ("Restore", icons::RESTORE, SC_RESTORE) } else { ("Maximize", icons::MAXIMIZE, SC_MAXIMIZE) },
+        ("Minimize", icons::MINIMIZE, SC_MINIMIZE),
+    ];
+    for (i, (name, icon, what)) in buttons.into_iter().take(many).enumerate() {
+        let r = rect(w - (i + 1) as f32 * BUTTON, 0.0, BUTTON, TITLE_BAR);
+        let key = id(("title", i));
+        pen.ui.add(key, r, Role::Button, name);
+        let f = pen.ui.fade(key, (pen.ui.hot == key) as u8 as f32, 80.0);
+        let (ground, ink) = if i == 0 { (rgb(0xc42b1c), t.text.mix(WHITE, f)) } else { (t.hover, t.text) };
+        pen.p.fill(r, ground.alpha(f));
+        pen.p.icon(pen.g, icon, 10.0, r, if active { ink } else { t.muted.mix(ink, f) });
+        pen.ring(key, r.inset(3.0), 2.0);
+        if pen.ui.was_clicked(key) {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(what as usize), LPARAM(0));
+            }
+        }
+    }
+}
+
+pub fn draw_menu(pen: &mut Pen, m: &mut Menu, whole: Rect) -> Option<Cmd> {
     let t = pen.t;
     let row = |i: &Item| if i.cmd == Cmd::Nothing { 9.0 } else { 32.0 };
     let icons_there = m.items.iter().any(|i| i.icon != ' ' || i.on);

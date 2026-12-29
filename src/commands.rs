@@ -20,13 +20,13 @@ pub fn run() -> Option<i32> {
     if settings || first.as_deref() == Some("--".as_ref()) {
         first = args.next();
     }
-    let path = first.filter(|p| !p.is_empty()).map(PathBuf::from);
+    let paths: Vec<PathBuf> = first.into_iter().chain(args).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
     if test.is_none()
         && crate::settings::Settings::load().yes("one-window")
-        && let Some(p) = &path
+        && let [p] = &paths[..]
         && crate::app::hand_over(p)
     {
         return None;
     }
-    crate::app::run(path, test, settings, started).err().map(|_| 1)
+    crate::app::run(paths, test, settings, started).err().map(|_| 1)
 }

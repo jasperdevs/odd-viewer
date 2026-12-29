@@ -201,3 +201,30 @@ pub fn still(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let d = q.shot(w as u32, h as u32)?;
     Some((w as u32, h as u32, d))
 }
+
+/// Width, height, and seconds, without playing anything. For a sound the first two are 0.
+pub fn about(path: &Path) -> Option<(u32, u32, f64)> {
+    let q = Quiet::new(true)?;
+    // A sound needs a way out, or there is nothing to play. This one is silent.
+    q.tell(&["set", "ao", "null"]);
+    q.tell(&["set", "aid", "auto"]);
+    q.tell(&["loadfile", &path.to_string_lossy()]);
+    let from = std::time::Instant::now();
+    loop {
+        let e = unsafe { &*((q.l.wait_event)(q.h, 0.05) as *const Event) };
+        match e.id {
+            8 => break,
+            1 | 7 => return None,
+            _ if from.elapsed().as_secs_f64() > 10.0 => return None,
+            _ => {}
+        }
+    }
+    let mut v = 0f64;
+    unsafe { (q.l.get_property)(q.h, c("duration").as_ptr(), 5, &mut v as *mut _ as *mut _) };
+    let n = |name: &str| {
+        let mut v = 0i64;
+        unsafe { (q.l.get_property)(q.h, c(name).as_ptr(), 4, &mut v as *mut _ as *mut _) };
+        v.max(0) as u32
+    };
+    Some((n("track-list/0/demux-w"), n("track-list/0/demux-h"), v))
+}

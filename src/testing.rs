@@ -131,7 +131,7 @@ impl Test {
                     a.run(crate::view::Cmd::SetText(k.into(), v.into()));
                 }
                 "settings" => {
-                    crate::views::settings::shoot(rest);
+                    crate::views::settings::shoot(rest, a.gfx());
                     return;
                 }
                 "times" => {

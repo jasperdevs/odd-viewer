@@ -8,9 +8,18 @@ repository = "https://github.com/jasperdevs/odd-viewer"
 description = "Opens pictures, videos, PDFs, code, and nearly every other file"
 publish = false
 
+[lib]
+name = "odd_viewer"
+path = "src/lib.rs"
+
 [[bin]]
 name = "OddViewer"
 path = "src/main.rs"
+
+# Becomes command\oddviewer.exe when it is packed.
+[[bin]]
+name = "command"
+path = "src/command.rs"
 
 [dependencies]
 windows-core = "0.62.2"

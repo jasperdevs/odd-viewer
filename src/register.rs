@@ -83,6 +83,7 @@ pub fn add() -> bool {
 }
 
 pub fn remove() {
+    set_command(false);
     drop_key("Software\\OddViewer");
     drop_key(&format!("{CLASSES}\\Applications\\OddViewer.exe"));
     unsafe {
@@ -108,4 +109,64 @@ fn tell() {
 /// The page of Windows where the person says what opens what.
 pub fn choose() {
     files::run("ms-settings:defaultapps?registeredAppUser=OddViewer", "");
+}
+
+// ------------------------------------------------------------ the command in the terminal
+
+const PLACE: PCWSTR = w!("Environment");
+
+fn command_folder() -> std::path::PathBuf {
+    std::env::current_exe().unwrap_or_default().with_file_name("command")
+}
+
+/// The path of this person, as it is written: names such as %USERPROFILE% stay in it.
+fn own_path() -> String {
+    let mut n = 0u32;
+    let how = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, None, Some(&mut n)).is_err() {
+            return String::new();
+        }
+        let mut b = vec![0u16; n as usize / 2 + 1];
+        let _ = RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
+        let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
+        String::from_utf16_lossy(&b[..end])
+    }
+}
+
+fn same(a: &str, folder: &std::path::Path) -> bool {
+    a.trim().trim_end_matches('\\').eq_ignore_ascii_case(folder.to_string_lossy().trim_end_matches('\\'))
+}
+
+pub fn has_command() -> bool {
+    let f = command_folder();
+    own_path().split(';').any(|p| same(p, &f))
+}
+
+/// True when it is as it was asked for.
+pub fn set_command(on: bool) -> bool {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    let f = command_folder();
+    if on && !f.join("oddviewer.exe").exists() {
+        return false;
+    }
+    if has_command() == on {
+        return true;
+    }
+    let old = own_path();
+    let mut all: Vec<&str> = old.split(';').filter(|p| !p.is_empty() && !same(p, &f)).collect();
+    let own = f.to_string_lossy().into_owned();
+    if on {
+        all.push(&own);
+    }
+    let wide: Vec<u16> = all.join(";").encode_utf16().chain([0]).collect();
+    unsafe {
+        let data = Some(wide.as_ptr() as *const _);
+        let ok = RegSetKeyValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), REG_EXPAND_SZ.0, data, wide.len() as u32 * 2).is_ok();
+        // New terminals ask Windows, and Windows has to know.
+        let l = LPARAM(w!("Environment").as_ptr() as isize);
+        SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), l, SMTO_ABORTIFHUNG, 1000, None);
+        ok
+    }
 }
