@@ -352,8 +352,8 @@ impl PdfView {
         let mut used = HashSet::new();
         for i in first.saturating_sub(1)..=(last + 1).min(self.many() - 1) {
             let near = i < first || i > last;
-            if !self.words.contains_key(&i) {
-                if near { later.push(small(i)) } else { read.push(i) }
+            if !near && !self.words.contains_key(&i) {
+                read.push(i);
             }
             let r = self.page_rect(i);
             // On whole points of the screen, or the letters would be soft.
@@ -541,7 +541,10 @@ impl View for PdfView {
             st.pen.ui.again = true;
         }
         if self.finding {
-            let many = self.pdf.as_ref().map_or(0, |p| p.done().found.len());
+            let (many, looked) = self.pdf.as_ref().map_or((0, 0), |p| {
+                let d = p.done();
+                (d.found.len(), d.looked_at)
+            });
             if self.asked_for == usize::MAX - 1 && many > 0 {
                 // The first that is on this page or after it
                 let now = self.now();
@@ -549,7 +552,8 @@ impl View for PdfView {
                 self.go_to_found();
                 st.pen.ui.again = true;
             }
-            match find_bar(st, &mut self.field, if many == 0 { 0 } else { self.at + 1 }, many) {
+            let at = if many == 0 && looked < self.many() { usize::MAX } else { self.at + 1 };
+            match find_bar(st, &mut self.field, at, many) {
                 Some(Find::Changed) => {
                     self.pdf.as_ref().unwrap().find(&self.field.text);
                     self.asked_for = usize::MAX - 1;

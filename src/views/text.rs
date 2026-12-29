@@ -793,7 +793,8 @@ pub fn find_bar(st: &mut Stage, field: &mut Field, at: usize, many: usize) -> Op
     let words = if field.text.is_empty() {
         String::new()
     } else if many == 0 {
-        "None".into()
+        // It is still looking.
+        if at == usize::MAX { "..." } else { "None" }.into()
     } else {
         format!("{at} of {many}")
     };

@@ -1,0 +1,6 @@
+[
+  "open *.png",
+  "list photos.zip",
+  "text paper.pdf > paper.txt",
+  "info *.mp4 --json"
+]

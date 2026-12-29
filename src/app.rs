@@ -82,6 +82,13 @@ pub fn beside_program(name: &str) -> PathBuf {
     if p.exists() {
         return p;
     }
+    // The command for the terminal is in a folder of its own, one further in.
+    let up = exe.parent().and_then(|a| a.parent()).map(|a| a.join(name)).filter(|p| p.exists());
+    if exe.parent().is_some_and(|a| a.ends_with("command"))
+        && let Some(p) = up
+    {
+        return p;
+    }
     // While developing they are in the folder of the source.
     exe.ancestors().map(|a| a.join("libs").join(name)).find(|p| p.exists()).unwrap_or(p)
 }
@@ -191,6 +198,8 @@ pub struct App {
     wheel_sum: f32,
     pub first_picture: Option<Duration>,
     pub paint_times: Vec<f32>,
+    /// How often it was drawn because something changed, and not only for the test.
+    pub needed: usize,
 }
 
 /// Gives the file to a window that is already open.
@@ -332,6 +341,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             started,
             first_picture: None,
             paint_times: vec![],
+            needed: 0,
         };
         crate::testing::step("parts", started);
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -404,6 +414,7 @@ fn turn_messages(ready: impl Fn(&mut App) -> bool) {
                 }
                 a.tick();
                 if a.dirty || a.next.is_some_and(|n| n <= Instant::now()) {
+                    a.needed += a.dirty as usize;
                     a.surf().wait_turn();
                     a.paint();
                 }

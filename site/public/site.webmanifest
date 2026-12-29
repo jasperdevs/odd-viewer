@@ -1,0 +1,28 @@
+{
+  "name": "OddViewer",
+  "short_name": "OddViewer",
+  "description": "One free viewer for every file on Windows",
+  "start_url": "/odd-viewer/",
+  "scope": "/odd-viewer/",
+  "display": "standalone",
+  "theme_color": "#5b7509",
+  "background_color": "#5b7509",
+  "icons": [
+    {
+      "src": "/odd-viewer/assets/site/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/odd-viewer/assets/site/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/odd-viewer/assets/site/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

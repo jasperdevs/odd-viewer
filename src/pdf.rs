@@ -188,6 +188,7 @@ struct Asked {
     words: Vec<usize>,
     copy: Option<(Spot, Spot)>,
     find: Option<String>,
+    doing: Option<Tile>,
     stop: bool,
 }
 
@@ -552,7 +553,9 @@ fn work(mut d: Doc, s: Arc<Shared>) {
                     break Job::Copy(x, y);
                 }
                 if !a.tiles.is_empty() {
-                    break Job::Tile(a.tiles.remove(0));
+                    let t = a.tiles.remove(0);
+                    a.doing = Some(t);
+                    break Job::Tile(t);
                 }
                 if !a.words.is_empty() {
                     break Job::Words(a.words.remove(0));
@@ -569,6 +572,7 @@ fn work(mut d: Doc, s: Arc<Shared>) {
             Job::Tile(t) => {
                 let p = d.tile(t);
                 s.done.lock().unwrap().tiles.push_back((t, p));
+                s.asked.lock().unwrap().doing = None;
             }
             Job::Words(i) => {
                 let w = d.words(i);
@@ -636,8 +640,13 @@ impl Pdf {
     }
 
     /// The newest wishes. The older ones that nobody has started are forgotten.
-    pub fn want(&self, tiles: Vec<Tile>, words: Vec<usize>) {
+    pub fn want(&self, mut tiles: Vec<Tile>, words: Vec<usize>) {
         let mut a = self.shared.asked.lock().unwrap();
+        // Not again what is being drawn, or is drawn and only waits to be fetched.
+        let doing = a.doing;
+        let done = self.shared.done.lock().unwrap();
+        tiles.retain(|t| Some(*t) != doing && !done.tiles.iter().any(|d| d.0 == *t));
+        drop(done);
         let some = !tiles.is_empty() || !words.is_empty();
         (a.tiles, a.words) = (tiles, words);
         drop(a);
