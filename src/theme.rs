@@ -124,6 +124,10 @@ pub fn animations_wanted() -> bool {
 }
 
 fn high_contrast() -> bool {
+    // For the tests, because the real switch would change the whole PC.
+    if std::env::var_os("ODDVIEWER_CONTRAST").is_some() {
+        return true;
+    }
     let mut h = HIGHCONTRASTW { cbSize: size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
     unsafe {
         let _ =

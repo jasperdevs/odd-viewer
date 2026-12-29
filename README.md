@@ -161,7 +161,7 @@ scripts/get-libs.sh
 cargo run --release
 ```
 
-OddViewer is written in Rust and draws its own window with Direct2D. No browser is inside. Two libraries in C and C++ do what Rust can't do as well yet: [libmpv](https://mpv.io) plays videos, and [PDFium](https://pdfium.googlesource.com/pdfium/) draws PDFs. [ARCHITECTURE.md](docs-internal/ARCHITECTURE.md) explains the rest.
+OddViewer is written in Rust and draws its own window with Direct2D. No browser is inside. Two libraries in C and C++ do what Rust can't do as well yet: [libmpv](https://mpv.io) plays videos, and [PDFium](https://pdfium.googlesource.com/pdfium/) draws PDFs. [ARCHITECTURE.md](docs-internal/ARCHITECTURE.md) explains the rest, and [RESEARCH.md](docs-internal/RESEARCH.md) what went wrong in similar apps and how it is done here.
 
 ## Help
 

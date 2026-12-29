@@ -147,8 +147,9 @@ impl Test {
                         let first = a.first_picture.unwrap_or_default().as_secs_f32() * 1000.0;
                         let list = a.list_len();
                         let needed = std::mem::take(&mut a.needed);
+                        let pause = std::mem::take(&mut a.pause);
                         self.say(&format!(
-                            "{rest}: {} paints, {needed} needed, middle {:.2} ms, 95 % {:.2} ms, most {:.2} ms, first picture {first:.0} ms, list {list}",
+                            "{rest}: {} paints, {needed} needed, longest pause {pause:.1} ms, middle {:.2} ms, 95 % {:.2} ms, most {:.2} ms, first picture {first:.0} ms, list {list}",
                             t.len(),
                             p(0.5),
                             p(0.95),

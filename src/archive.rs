@@ -95,7 +95,12 @@ fn line(s: &str) -> Option<Entry> {
         name: name.trim_start_matches("./").trim_end_matches('/').replace('\\', "/"),
         size: parts[4].parse().unwrap_or(0),
         folder: s.starts_with('d'),
-        changed: format!("{} {} {}", parts[5], parts[6], parts[7]),
+        // An archive that has no date says the first day of 1970, and west of London that is 1969.
+        changed: if matches!(parts[7], "1969" | "1970") {
+            String::new()
+        } else {
+            format!("{} {} {}", parts[5], parts[6], parts[7])
+        },
     })
     .filter(|e| !e.name.is_empty())
 }

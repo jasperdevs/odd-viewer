@@ -1,5 +1,11 @@
 # What's new
 
+## Next
+
+### Fixed
+
+- A file in an archive without a date no longer says 1969
+
 ## 0.1.0
 
 The first version.

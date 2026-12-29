@@ -200,6 +200,9 @@ pub struct App {
     pub paint_times: Vec<f32>,
     /// How often it was drawn because something changed, and not only for the test.
     pub needed: usize,
+    drawn_at: Instant,
+    /// The longest time in ms from one drawing to the next.
+    pub pause: f32,
 }
 
 /// Gives the file to a window that is already open.
@@ -342,6 +345,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             first_picture: None,
             paint_times: vec![],
             needed: 0,
+            drawn_at: Instant::now(),
+            pause: 0.0,
         };
         crate::testing::step("parts", started);
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -2021,6 +2026,8 @@ impl App {
         }
         if self.test.is_some() {
             self.paint_times.push(begun.elapsed().as_secs_f32() * 1000.0);
+            self.pause = self.pause.max(self.drawn_at.elapsed().as_secs_f32() * 1000.0);
+            self.drawn_at = Instant::now();
         }
         Ok(shot)
     }
