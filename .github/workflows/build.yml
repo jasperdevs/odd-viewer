@@ -1,0 +1,73 @@
+name: Build
+
+# Tests, packages, and tries OddViewer. release.yml uses the packages that this makes.
+on:
+  push:
+    branches: [main]
+    paths-ignore: [site/**, scripts/site/**, "**.md", .github/workflows/site.yml]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.workflow == 'Build' }}
+
+jobs:
+  package:
+    runs-on: windows-latest
+    name: Windows x64
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST: 1.95.0
+      DOTNET_NOLOGO: 1
+      DOTNET_CLI_TELEMETRY_OPTOUT: 1
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 9.0.x
+      - name: Get Rust
+        run: |
+          rustup toolchain install "$RUST" --profile minimal -c clippy,rustfmt
+          rustup default "$RUST"
+      - name: Get libmpv and PDFium
+        run: scripts/get-libs.sh
+      - name: Test
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked --profile trial -- -D warnings
+          cargo test --locked --profile trial
+      - name: Package
+        run: |
+          dotnet tool install -g vpk --version 0.0.1298
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          # With the last release next to it, a new one also gets a small update that only has what changed.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            mkdir -p dist
+            gh release download --pattern "OddViewer-Update-*-full.nupkg" --dir dist || echo "There is no earlier release."
+          fi
+          scripts/pack/pack.sh dist
+          # An older version, only to try the update from it.
+          scripts/pack/pack.sh older 0.0.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Packages
+          path: dist/
+          if-no-files-found: error
+      - name: Install, use, update, and remove it
+        run: bash scripts/try/try.sh dist older pictures
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: Pictures
+          path: pictures/
+          if-no-files-found: ignore

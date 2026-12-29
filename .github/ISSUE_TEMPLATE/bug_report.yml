@@ -1,0 +1,37 @@
+name: Something is wrong
+description: It crashed, was slow, or showed a file the wrong way
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      placeholder: I opened ... and then ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What should have happened?
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: What kind of file was it?
+      description: Its ending, its size, and which program made it. If you may share the file, put it into a ZIP and drop it here.
+      placeholder: .heic, 3 MB, from an iPhone 15
+  - type: input
+    id: version
+    attributes:
+      label: Version of OddViewer
+      description: In the settings, under About.
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Your Windows, and your graphics card
+      placeholder: Windows 11 25H2, Intel Arc
+    validations:
+      required: true

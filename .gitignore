@@ -4,3 +4,7 @@
 node_modules
 site/dist
 __pycache__
+/pack-out
+/older
+/pictures
+site/tsconfig.tsbuildinfo
