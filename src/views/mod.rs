@@ -2,8 +2,10 @@
 
 pub mod bytes;
 pub mod document;
+pub mod font;
 pub mod grid;
 pub mod list;
+pub mod model;
 pub mod other;
 pub mod pdf;
 pub mod picture;
@@ -52,6 +54,8 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
         (As::Text, _) | (_, Kind::Text) => text(),
         (_, Kind::Document) => ready(document::DocumentView::new(crate::doc::read(path)?)),
         (_, Kind::Pdf) => ready(pdf::PdfView::new(path, None)?),
+        (_, Kind::Font) => ready(font::FontView::new(read(path)?)?),
+        (_, Kind::Model) => ready(model::ModelView::new(crate::model::read(path)?)),
         (_, Kind::Table) => ready(grid::GridView::new(crate::table::read(path)?)),
         (_, Kind::Folder) => ready(list::ListView::folder(path)?),
         (_, Kind::Archive) if matches!(files::ends_with(path).as_str(), "cbz" | "cbr" | "cb7" | "cbt") => {

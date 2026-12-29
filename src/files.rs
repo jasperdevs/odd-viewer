@@ -40,7 +40,7 @@ const TABLES: &str = "csv tsv xlsx xlsm xlsb xls ods";
 const ARCHIVES: &str = "zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst tzst lz lzma cab iso cbz cbr cb7 cbt jar apk xpi nupkg whl vsix \
     appx msix msixbundle appxbundle xapk ipa crx deb rpm cpio lha lzh ar war ear aar pak3";
 const FONTS: &str = "ttf otf ttc otc woff woff2";
-const MODELS: &str = "stl obj ply glb gltf";
+const MODELS: &str = "stl obj ply glb gltf 3mf";
 /// Ends with these are text, whatever is in them. Everything else that looks like text is shown as text too.
 const TEXTS: &str = "txt log ini cfg conf json jsonc json5 xml yml yaml toml rs c h cpp cc cxx hpp hh cs js mjs cjs ts tsx jsx py pyw \
     java kt kts go rb php swift lua luau sh bash zsh fish ps1 psm1 psd1 bat cmd html htm xhtml css scss sass less sql r jl dart scala clj ex exs erl hs ml fs \
