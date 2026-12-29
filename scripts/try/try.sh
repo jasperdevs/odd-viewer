@@ -54,6 +54,8 @@ powershell -NoProfile -Command "
   \$b=New-Object Drawing.Bitmap 1024,768; try { [Drawing.Graphics]::FromImage(\$b).CopyFromScreen(0,0,0,0,\$b.Size); \$b.Save('$(cygpath -w "$out/screen.png")') } catch {}
   \$p=Get-Process OddViewer | Where-Object MainWindowHandle -ne 0 | Select-Object -First 1
   \$w=[Windows.Automation.AutomationElement]::FromHandle(\$p.MainWindowHandle)
+  # The first question tells the app that somebody listens.
+  \$w.FindAll('Descendants',[Windows.Automation.Condition]::TrueCondition) | Out-Null; Start-Sleep 1
   \$all=\$w.FindAll('Descendants',[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { \$_.Current.Name }
   \$all; if (-not (\$all -match 'Full screen')) { exit 1 }"
 check "it can be read" test $? = 0

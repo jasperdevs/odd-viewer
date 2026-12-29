@@ -26,6 +26,11 @@ struct Page {
 static ASKED: AtomicBool = AtomicBool::new(false);
 static PAGES: Mutex<BTreeMap<isize, Page>> = Mutex::new(BTreeMap::new());
 
+/// Somebody has the window read to them. Then the buttons that hide must stay in the list, although nobody sees them.
+pub fn asked() -> bool {
+    ASKED.load(Ordering::Relaxed)
+}
+
 /// After each picture of the window. Costs nothing as long as nobody asks.
 pub fn keep(hwnd: HWND, ui: &Ui) {
     if !ASKED.load(Ordering::Relaxed) {
@@ -47,7 +52,10 @@ pub fn answer(hwnd: HWND, w: WPARAM, l: LPARAM, ui: &Ui) -> Option<LRESULT> {
     if l.0 as i32 != UiaRootObjectId {
         return None;
     }
-    ASKED.store(true, Ordering::Relaxed);
+    if !ASKED.swap(true, Ordering::Relaxed) {
+        // Once more, with the buttons that hide.
+        crate::app::wake();
+    }
     keep(hwnd, ui);
     let root: IRawElementProviderSimple = Root(hwnd.0 as isize).into();
     Some(unsafe { UiaReturnRawElementProvider(hwnd, w, l, &root) })

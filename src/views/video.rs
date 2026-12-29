@@ -309,7 +309,7 @@ impl View for VideoView {
             let covered = (BAR + 16.0) / st.area.h * 100.0;
             self.player.set_number("sub-pos", if up { (100.0 - covered as f64).round() } else { 100.0 });
         }
-        if st.bar <= 0.0 {
+        if st.bar <= 0.0 && !crate::views::readable::asked() {
             return;
         }
         st.pen.p.opacity.set(st.bar);

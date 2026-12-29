@@ -123,7 +123,7 @@ impl Stage<'_> {
     }
 
     pub fn tools(&mut self, tools: Vec<Tool>) {
-        if self.bar <= 0.0 {
+        if self.bar <= 0.0 && !crate::views::readable::asked() {
             return;
         }
         let wide = |t: &Tool| match t {
