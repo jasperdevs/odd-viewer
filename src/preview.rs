@@ -63,6 +63,8 @@ impl Quiet {
             for (n, v) in [
                 ("config", "no"),
                 ("load-scripts", "no"),
+                // A video can name addresses in the web. Nothing is ever fetched.
+                ("access-references", "no"),
                 ("ytdl", "no"),
                 ("vo", "libmpv"),
                 ("aid", "no"),

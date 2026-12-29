@@ -183,6 +183,14 @@ pub fn kind(path: &Path) -> Kind {
     }
 }
 
+/// A file that a document or a model names. Never from the network or another drive: reading such a name would tell a
+/// server who you are. `up` allows the folders above.
+pub fn named_in(folder: &Path, name: &str, up: bool) -> Option<PathBuf> {
+    let name = crate::doc::web::unpercent(name).replace('\\', "/");
+    let bad = name.starts_with('/') || name.contains([':', '\0']) || (!up && name.split('/').any(|p| p == ".."));
+    (!bad && !name.is_empty()).then(|| folder.join(name.trim_start_matches("./")))
+}
+
 pub fn head(path: &Path, n: usize) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::with_capacity(n);
@@ -468,6 +476,88 @@ pub enum Deleted {
     No,
 }
 
+/// Stops Windows before it deletes something that can't come back from the Recycle Bin.
+#[implement(IFileOperationProgressSink)]
+struct OnlyToTheBin;
+
+#[allow(non_snake_case)]
+impl IFileOperationProgressSink_Impl for OnlyToTheBin_Impl {
+    fn PreDeleteItem(&self, flags: u32, _: Ref<IShellItem>) -> Result<()> {
+        let bin = flags & TSF_DELETE_RECYCLE_IF_POSSIBLE.0 as u32 != 0;
+        if bin { Ok(()) } else { Err(windows::Win32::Foundation::E_ABORT.into()) }
+    }
+    fn StartOperations(&self) -> Result<()> {
+        Ok(())
+    }
+    fn FinishOperations(&self, _: HRESULT) -> Result<()> {
+        Ok(())
+    }
+    fn PreRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostRenameItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreMoveItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn PostDeleteItem(&self, _: u32, _: Ref<IShellItem>, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+        Ok(())
+    }
+    fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+        Ok(())
+    }
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
+        Ok(())
+    }
+    fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
+        Ok(())
+    }
+    fn ResetTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn PauseTimer(&self) -> Result<()> {
+        Ok(())
+    }
+    fn ResumeTimer(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
 pub fn delete(path: &Path, for_good: bool) -> Deleted {
     unsafe {
         let go = || -> Result<Deleted> {
@@ -475,12 +565,13 @@ pub fn delete(path: &Path, for_good: bool) -> Deleted {
             // Asks nothing itself. Where nothing can be put back, it must stop, and then the app asks.
             let mut flags = FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI;
             if !for_good {
-                flags |= FOF_ALLOWUNDO | FOF_WANTNUKEWARNING;
+                flags |= FOF_ALLOWUNDO;
             }
             op.SetOperationFlags(FILEOPERATION_FLAGS(flags.0 | if for_good { 0 } else { FOFX_RECYCLEONDELETE.0 }))?;
             let w = wide(path);
             let item: IShellItem = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None)?;
-            op.DeleteItem(&item, None)?;
+            let guard: IFileOperationProgressSink = OnlyToTheBin.into();
+            op.DeleteItem(&item, (!for_good).then_some(&guard))?;
             op.PerformOperations()?;
             Ok(if path.exists() { if for_good { Deleted::No } else { Deleted::NoBin } } else { Deleted::Yes })
         };

@@ -78,16 +78,6 @@ impl VideoView {
         }
     }
 
-    pub fn trouble(&self) -> Option<String> {
-        let n = self.player.now();
-        if n.number == self.number { n.trouble } else { None }
-    }
-
-    pub fn size(&self) -> Option<(f32, f32)> {
-        let n = self.player.now();
-        (n.w > 0 && n.h > 0).then_some((n.w as f32, n.h as f32))
-    }
-
     fn time(&self) -> f64 {
         match self.wanted {
             Some((t, _)) => t,
@@ -448,7 +438,6 @@ impl View for VideoView {
                 self.jump(to, true);
                 self.tell(time_words(to));
             }
-            Cmd::SeekTo(to) => self.jump(*to, true),
             Cmd::Frame(n) => {
                 self.player.tell(&[if *n > 0 { "frame-step" } else { "frame-back-step" }]);
                 self.wanted = None;
@@ -607,10 +596,6 @@ impl View for VideoView {
         // Only as often as the line really moves.
         (self.playing() && self.now.length > 0.0)
             .then(|| (self.now.length / 800.0 / self.now.speed.max(0.1)).clamp(0.03, 0.25))
-    }
-
-    fn is_dark(&self) -> bool {
-        self.kind == Kind::Video || self.now.cover
     }
 
     fn has_hole(&self) -> bool {

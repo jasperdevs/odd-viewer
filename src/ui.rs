@@ -65,10 +65,8 @@ pub mod icons {
     pub const KEYBOARD: char = '\u{E765}';
     pub const SLIDERS: char = '\u{E9E9}';
     pub const FLIP: char = '\u{E8AB}';
-    pub const POWER: char = '\u{E7E8}';
     pub const MOUSE: char = '\u{E962}';
     pub const CLOCK: char = '\u{E81C}';
-    pub const STOP_MOTION: char = '\u{E916}';
     pub const THEME: char = '\u{E793}';
     pub const RESET: char = '\u{E777}';
     pub const UPDATE: char = '\u{E895}';
@@ -322,10 +320,8 @@ impl Ui {
     }
 
     fn tip(&mut self, id: Id, r: Rect, text: &str) {
-        if self.tip_for == id && self.hot == id && !self.down {
-            if self.tip_since.elapsed().as_millis() > 500 {
-                self.tip = Some((r, text.to_string()));
-            }
+        if self.tip_for == id && self.hot == id && !self.down && self.tip_since.elapsed().as_millis() > 500 {
+            self.tip = Some((r, text.to_string()));
         }
     }
 

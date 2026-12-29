@@ -168,7 +168,11 @@ pub fn read(path: &Path) -> Result<Vec<(String, Sheet)>, String> {
             for (y, x, words) in f.used_cells() {
                 let at = (r + y as u32, c + x as u32);
                 if matches!(cells.get_value(at), None | Some(Data::Empty)) {
-                    let inside = cells.start().is_some_and(|s| at.0 >= s.0 && at.1 >= s.1);
+                    // One formula far away would make the table larger than the memory.
+                    let inside = cells.start().zip(cells.end()).is_some_and(|(s, e)| {
+                        let (rows, columns) = (at.0.max(e.0) as u64 + 1, at.1.max(e.1) as u64 + 1);
+                        at.0 >= s.0 && at.1 >= s.1 && rows * columns <= 5_000_000
+                    });
                     if inside {
                         cells.set_value(at, Data::String(format!("={words}")));
                     }

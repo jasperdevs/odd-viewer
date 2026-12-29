@@ -28,6 +28,21 @@ type Answer = std::result::Result<Picture, Trouble>;
 /// The largest side of a picture in a drawing program. Above it the numbers no longer fit.
 const MOST: usize = 1 << 31;
 
+/// Is there memory for a picture of this size, with so many bytes for each point? Asked before it is taken, because
+/// a program that asks for more than there is ends at once. A tiny file can say that it is as large as a city.
+pub fn room(w: usize, h: usize, each: usize) -> Option<()> {
+    w.checked_mul(h)?.checked_mul(4).filter(|b| *b <= MOST)?;
+    Vec::<u8>::new().try_reserve_exact(w.checked_mul(h)?.checked_mul(each)?).ok()
+}
+
+/// How large the file says it is, for the kinds that say it at the start.
+fn says(data: &[u8]) -> Option<(u32, u32)> {
+    if data.starts_with(b"\xff\xd8") {
+        return jpeg_size(data);
+    }
+    image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok()?.into_dimensions().ok()
+}
+
 pub fn file(path: &Path, wanted: &dyn Fn() -> bool) -> Answer {
     let data = std::fs::read(path).map_err(|e| Trouble::File(why(&e)))?;
     if data.is_empty() {
@@ -110,6 +125,12 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
             | "gpr"
             | "raw"
     );
+    if !raw
+        && let Some((w, h)) = says(&data)
+        && room(w as usize, h as usize, 8).is_none()
+    {
+        return Err(Trouble::TooLarge);
+    }
     let facts = facts_of(&data);
     let turned = facts.1;
     let mut out = if raw {
@@ -244,6 +265,7 @@ fn jpeg(data: &[u8]) -> Option<Picture> {
                 .map_or(true, |p| is_srgb(&p) || p.color_space != moxcms::DataColorSpace::Rgb)
         });
     let (w, h) = (about.width as u32, about.height as u32);
+    room(w as usize, h as usize, 8)?;
     if plain {
         d.set_options(options.jpeg_set_out_colorspace(ColorSpace::BGRA));
         let data = d.decode().ok()?;
@@ -309,6 +331,7 @@ fn camera(data: &[u8], path: &Path) -> Option<Picture> {
 fn jxl(data: &[u8]) -> Option<Picture> {
     let mut image = jxl_oxide::JxlImage::builder().read(Cursor::new(data)).ok()?;
     image.request_color_encoding(jxl_oxide::EnumColourEncoding::srgb(jxl_oxide::RenderingIntent::Relative));
+    room(image.width() as usize, image.height() as usize, 40)?;
     let frame = image.render_frame(0).ok()?;
     let mut s = frame.stream();
     let (w, h, c) = (s.width(), s.height(), s.channels() as usize);
@@ -336,8 +359,9 @@ fn jxl(data: &[u8]) -> Option<Picture> {
 fn jpeg2000(data: &[u8]) -> Option<Picture> {
     let image = hayro_jpeg2000::Image::new(data, &Default::default()).ok()?;
     let (w, h, alpha) = (image.width(), image.height(), image.has_alpha());
-    let mut room = hayro_jpeg2000::DecoderContext::default();
-    let data = image.decode(&mut room).ok()?.data_u8().ok()?;
+    room(w as usize, h as usize, 24)?;
+    let mut with = hayro_jpeg2000::DecoderContext::default();
+    let data = image.decode(&mut with).ok()?.data_u8().ok()?;
     let n = data.len() / (w as usize * h as usize).max(1);
     let mut out = vec![255u8; w as usize * h as usize * 4];
     for (o, i) in out.chunks_exact_mut(4).zip(data.chunks_exact(n.max(1))) {
@@ -363,17 +387,34 @@ fn is_svg(data: &[u8]) -> bool {
 }
 
 fn svg(data: &[u8], path: &Path) -> Option<Picture> {
-    use resvg::usvg::{FontdbResolver, Options, Resolvers, Tree};
+    use resvg::usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
     let mut options = Options { resources_dir: path.parent().map(|p| p.to_owned()), ..Default::default() };
     options.font_family = "Segoe UI".into();
     // Only looks for the fonts of the PC once a text needs one.
     static FONTS: OnceLock<FontdbResolver> = OnceLock::new();
     let font = FONTS.get_or_init(FontdbResolver::system);
-    let tree = Tree::from_data(data, &options, &Resolvers { font, ..Default::default() }).ok()?;
+    let image_href = ImageHrefResolver {
+        resolve_data: Box::new(|kind, data, o, r| {
+            if let Some((w, h)) = says(&data) {
+                room(w as usize, h as usize, 8)?;
+            }
+            (ImageHrefResolver::default_data_resolver())(kind, data, o, r)
+        }),
+        // Only what lies beside it, never from the network.
+        resolve_string: Box::new(|name, o, r| {
+            let folder = o.resources_dir.as_ref().filter(|f| !f.as_os_str().is_empty())?;
+            let data = std::fs::read(files::named_in(folder, name, true)?).ok()?;
+            if let Some((w, h)) = says(&data) {
+                room(w as usize, h as usize, 8)?;
+            }
+            (ImageHrefResolver::default_data_resolver())("text/plain", Arc::new(data), o, r)
+        }),
+    };
+    let tree = Tree::from_data(data, &options, &Resolvers { font, image_href }).ok()?;
     let (w, h) = (tree.size().width(), tree.size().height());
-    let d = Arc::new(Drawing { tree, w, h });
+    let d = Arc::new(Drawing { tree });
     // Sharp on a large screen from the start, whatever size the file says it has.
-    let scale = (2048.0 / w.max(h)).clamp(1.0, 64.0);
+    let scale = (2048.0 / w.max(h)).min(64.0);
     let first = d.draw(0.0, 0.0, scale, (w * scale).ceil() as u32, (h * scale).ceil() as u32)?;
     let opaque = first.data.par_chunks(1 << 16).all(|c| c.chunks_exact(4).all(|p| p[3] == 255));
     let mut p = Picture::new(first, opaque);
@@ -409,6 +450,7 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
     let n = bits as usize / 8;
     let size = (w as usize).checked_mul(h as usize)?.checked_mul(n)?;
     let points = d.get(128..128usize.checked_add(size)?)?;
+    room(w as usize, h as usize, 4)?;
     let part = |v: u32, m: u32| {
         if m == 0 { 0 } else { (((v & m) >> m.trailing_zeros()) as u64 * 255 / (m >> m.trailing_zeros()) as u64) as u8 }
     };
@@ -429,7 +471,6 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
     Some(finish(w, h, out, None, masks[3] == 0))
 }
 
-/// The player knows a hundred rare kinds more.
 /// The player turns a picture that is in one piece, but not one that is put together from tiles.
 fn heif_turn(data: &[u8]) -> u8 {
     let head = &data[..data.len().min(1 << 16)];
@@ -443,8 +484,10 @@ fn heif_turn(data: &[u8]) -> u8 {
     }
 }
 
+/// The player knows a hundred rare kinds more.
 fn players_way(path: &Path) -> Option<Picture> {
     let (w, h, mut d) = crate::preview::still(path)?;
+    room(w as usize, h as usize, 4)?;
     d.chunks_exact_mut(4).for_each(|p| {
         p.swap(0, 2);
         p[3] = 255;
@@ -460,7 +503,7 @@ fn painting(data: &[u8]) -> Option<Picture> {
         .into_iter()
         .find(|n| z.index_for_name(n).is_some())?;
     let mut out = vec![];
-    z.by_name(name).ok()?.read_to_end(&mut out).ok()?;
+    z.by_name(name).ok()?.take(300 << 20).read_to_end(&mut out).ok()?;
     common(out, "png")
 }
 
@@ -482,6 +525,8 @@ fn common(data: Vec<u8>, ext: &str) -> Option<Picture> {
     let profile = d.icc_profile().ok().flatten();
     let turn = d.orientation().map(|o| Turn::from_exif(o.to_exif() as u32)).unwrap_or_default();
     let color = d.color_type();
+    let (w, h) = d.dimensions();
+    room(w as usize, h as usize, color.bytes_per_pixel() as usize + if color.bytes_per_pixel() > 4 { 16 } else { 4 })?;
     let bright = matches!(format, F::OpenExr | F::Hdr);
     let picture = image::DynamicImage::from_decoder(d).ok()?;
     let (w, h) = (picture.width(), picture.height());
@@ -614,6 +659,7 @@ fn windows_way(path: &Path, turned: bool) -> Option<Picture> {
         )
         .ok()?;
         let bytes = (w as usize).checked_mul(h as usize)?.checked_mul(4).filter(|b| *b <= MOST)?;
+        room(w as usize, h as usize, 4)?;
         let mut data = vec![0u8; bytes];
         // In parts, because one call can only take so much.
         let line = w as usize * 4;

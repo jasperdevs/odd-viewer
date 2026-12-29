@@ -15,6 +15,9 @@ pub struct Entry {
     pub changed: String,
 }
 
+/// The pages of a comic are all taken out at once, but not more than this.
+const MOST: u64 = 8 << 30;
+
 const NO_WINDOW: u32 = 0x0800_0000;
 
 fn tar() -> Command {
@@ -83,9 +86,10 @@ fn line(s: &str) -> Option<Entry> {
         *p = &rest[..n];
         rest = &rest[n..];
     }
-    let mut name = rest.strip_prefix(' ')?;
+    let name = rest.strip_prefix(' ')?;
+    // What only points to another place is left out. It could lead out of the archive.
     if s.starts_with('l') {
-        name = name.split(" -> ").next()?;
+        return None;
     }
     Some(Entry {
         name: name.trim_start_matches("./").trim_end_matches('/').replace('\\', "/"),
@@ -114,11 +118,20 @@ pub fn tidy(all: bool) {
             .to_string_lossy()
             .strip_prefix("OddViewer-")
             .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
-        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > day));
+        // Another window may be open for days.
+        let id = e.file_name().to_string_lossy().strip_prefix("OddViewer-").and_then(|n| n.parse().ok());
+        let old = !id.is_some_and(runs)
+            && e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a > day));
         if ours && old {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+fn runs(process: u32) -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).map(|h| CloseHandle(h)).is_ok() }
 }
 
 /// A name in an archive can be anything, also "../../Windows". Only its harmless parts are used.
@@ -170,7 +183,9 @@ pub fn take(path: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
                         .is_some_and(|x| x.unwrap_or_default().replace('\\', "/").trim_matches('/') == n)
                 });
                 let mut from = i.and_then(|i| z.by_index(i).ok()).ok_or("It is damaged, or it has a password.")?;
-                std::io::copy(&mut from, &mut f).map(|_| ())
+                // Not more than it says it is.
+                let size = from.size();
+                std::io::copy(&mut (&mut from).take(size), &mut f).map(|_| ())
             }
             None => {
                 let mut c = tar();
@@ -197,7 +212,12 @@ pub fn take(path: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
 
 /// The pages of a comic, in the order you read them.
 pub fn pages(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let mut names: Vec<String> = list(path)?
+    let all = list(path)?;
+    // A small file can say that it holds more than the drive.
+    if all.iter().fold(0u64, |a, e| a.saturating_add(e.size)) > MOST {
+        return Err("Unpacked it would take more than 8 GB.".into());
+    }
+    let mut names: Vec<String> = all
         .into_iter()
         .filter(|e| !e.folder && !e.name.contains("__MACOSX"))
         .map(|e| e.name)
@@ -216,7 +236,7 @@ pub fn pages(path: &Path) -> Result<Vec<PathBuf>, String> {
         std::fs::create_dir_all(&folder).map_err(|e| crate::picture::decode::why(&e))?;
         let _ = tar().arg("-xf").arg(path).arg("-C").arg(&folder).status();
     }
-    let out: Vec<PathBuf> = names.iter().map(|n| folder.join(n)).filter(|p| p.is_file()).collect();
+    let out: Vec<PathBuf> = names.iter().map(|n| folder.join(safe(n))).filter(|p| p.is_file()).collect();
     if out.is_empty() { Err("It is damaged, or it has a password.".into()) } else { Ok(out) }
 }
 

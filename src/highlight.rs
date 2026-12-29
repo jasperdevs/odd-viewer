@@ -189,23 +189,23 @@ impl Language {
             let c = b[i];
             let rest = &b[i..];
             let starts = |s: &str| rest.starts_with(s.as_bytes());
-            if state == NORMAL || self.way != Way::Tags {
-                if let Some((s, _)) = self.block.filter(|b| starts(b.0)) {
-                    // The end can't be a part of the start.
-                    let from = i + s.len();
-                    match find(b, from, self.block.unwrap().1) {
-                        Some(e) => {
-                            let e = e + self.block.unwrap().1.len();
-                            out.push((i, e, Class::Comment));
-                            i = e;
-                        }
-                        None => {
-                            out.push((i, b.len(), Class::Comment));
-                            return BLOCK;
-                        }
+            if (state == NORMAL || self.way != Way::Tags)
+                && let Some((s, _)) = self.block.filter(|b| starts(b.0))
+            {
+                // The end can't be a part of the start.
+                let from = i + s.len();
+                match find(b, from, self.block.unwrap().1) {
+                    Some(e) => {
+                        let e = e + self.block.unwrap().1.len();
+                        out.push((i, e, Class::Comment));
+                        i = e;
                     }
-                    continue;
+                    None => {
+                        out.push((i, b.len(), Class::Comment));
+                        return BLOCK;
+                    }
                 }
+                continue;
             }
             if self.way == Way::Tags {
                 if state == NORMAL {

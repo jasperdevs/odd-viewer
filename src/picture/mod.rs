@@ -129,8 +129,6 @@ impl Turn {
 /// A drawing made of lines, such as SVG. It is drawn again when you come closer.
 pub struct Drawing {
     pub tree: resvg::usvg::Tree,
-    pub w: f32,
-    pub h: f32,
 }
 
 impl Drawing {

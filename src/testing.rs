@@ -117,6 +117,7 @@ impl Test {
                     }
                 }
                 "wheel" => a.turn_wheel(px(n[0]), px(n[1]), n[2]),
+                "lose" => a.make_new(),
                 "wait" => {
                     self.until = Instant::now() + Duration::from_millis(n[0] as u64);
                     return;

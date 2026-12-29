@@ -36,6 +36,8 @@ pub struct Settings {
     places: Vec<(String, f64)>,
     pub changed: u64,
     file: Option<std::time::SystemTime>,
+    /// The file is there, but nobody can read it.
+    locked: bool,
 }
 
 pub fn folder() -> PathBuf {
@@ -55,27 +57,41 @@ fn write(name: &str, text: &str) -> std::io::Result<()> {
     })
 }
 
+/// What is in a file, and false when it is there but can't be read. A damaged one is kept beside it with another name.
+fn read(name: &str) -> (serde_json::Value, bool) {
+    let p = folder().join(name);
+    match std::fs::read(&p) {
+        Ok(b) => match serde_json::from_str(String::from_utf8_lossy(&b).trim_start_matches('\u{feff}')) {
+            Ok(v) => (v, true),
+            Err(_) => (Default::default(), std::fs::rename(&p, folder().join(format!("{name}.bad"))).is_ok()),
+        },
+        Err(e) => (Default::default(), e.kind() == std::io::ErrorKind::NotFound),
+    }
+}
+
 impl Settings {
     pub fn load() -> Settings {
-        let read = |n: &str| -> serde_json::Value {
-            std::fs::read_to_string(folder().join(n))
-                .ok()
-                .and_then(|s| serde_json::from_str(&s).ok())
-                .unwrap_or_default()
-        };
         let mut s = Settings::default();
-        for (k, v) in read("settings.json").as_object().into_iter().flatten() {
+        let (all, readable) = read("settings.json");
+        s.locked = !readable;
+        for (k, v) in all.as_object().into_iter().flatten() {
             if let Some(v) = v.as_str().filter(|v| allowed(k, v)) {
                 s.values.insert(k.clone(), v.to_string());
             }
         }
-        for p in read("places.json").as_array().into_iter().flatten() {
-            if let (Some(k), Some(v)) = (p[0].as_str(), p[1].as_f64()) {
-                s.places.push((k.to_string(), v));
-            }
-        }
+        s.read_places();
         s.file = Self::saved_at();
         s
+    }
+
+    fn read_places(&mut self) {
+        let (all, _) = read("places.json");
+        self.places = all
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_f64()?)))
+            .collect();
     }
 
     fn saved_at() -> Option<std::time::SystemTime> {
@@ -86,8 +102,13 @@ impl Settings {
     pub fn look_again(&mut self) -> bool {
         let new = Self::saved_at() != self.file;
         if new {
-            let changed = self.changed + 1;
-            *self = Settings { changed, ..Settings::load() };
+            let now = Settings::load();
+            // Another program holds it at this moment: what is known stays.
+            if now.locked {
+                self.locked = true;
+                return false;
+            }
+            *self = Settings { changed: self.changed + 1, ..now };
         }
         new
     }
@@ -143,6 +164,11 @@ impl Settings {
     }
 
     fn save(&mut self) {
+        // What can't be read must not be written over.
+        if self.locked && !read("settings.json").1 {
+            return;
+        }
+        self.locked = false;
         let _ = write("settings.json", &self.to_text());
         self.file = Self::saved_at();
     }
@@ -160,6 +186,8 @@ impl Settings {
 
     pub fn set_place(&mut self, path: &Path, at: f64) {
         let p = path.to_string_lossy().into_owned();
+        // Another window may have added its own.
+        self.read_places();
         let had = self.places.len();
         self.places.retain(|x| x.0 != p);
         if at > 0.0 {

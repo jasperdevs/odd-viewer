@@ -100,7 +100,6 @@ pub enum Align {
 pub struct Gfx {
     pub d3d: ID3D11Device,
     pub dxgi: IDXGIDevice1,
-    pub factory: ID2D1Factory1,
     pub d2d: ID2D1Device,
     pub comp: IDCompositionDevice,
     pub write: IDWriteFactory5,
@@ -203,7 +202,6 @@ impl Gfx {
             Ok(Gfx {
                 d3d,
                 dxgi,
-                factory,
                 d2d,
                 comp,
                 write: l.write,
@@ -520,10 +518,6 @@ impl Painter {
     pub fn dot(&self, x: f32, y: f32, radius: f32, c: Color) {
         let e = D2D1_ELLIPSE { point: Vector2 { X: x, Y: y }, radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillEllipse(&e, self.ink(c)) }
-    }
-
-    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: Color) {
-        unsafe { self.dc.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, self.ink(c), width, None) }
     }
 
     pub fn clip(&self, r: Rect) {

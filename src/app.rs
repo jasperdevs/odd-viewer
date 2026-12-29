@@ -180,6 +180,7 @@ pub struct App {
     last_check: Instant,
     pub test: Option<crate::testing::Test>,
     pub started: Instant,
+    bad_paints: u32,
     folder_changed: Option<std::time::SystemTime>,
     /// Where the view stood before the same file is opened again.
     spot: Option<(f64, f64)>,
@@ -249,7 +250,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::dangling::<u16>())).unwrap_or_default(),
             lpszClassName: CLASS,
             ..Default::default()
         };
@@ -320,6 +321,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             active: true,
             awake: false,
             changed: None,
+            bad_paints: 0,
             folder_changed: None,
             spot: None,
             how: views::As::Itself,
@@ -761,10 +763,10 @@ impl App {
             self.look_for_changes();
         }
         // The screen stays on while something plays.
-        let awake = !minimized && self.slides.is_some()
-            || !minimized && self.view.as_mut().is_some_and(|v| {
-                v.as_any().downcast_ref::<VideoView>().is_some_and(|v| v.playing() && !matches!(self.kind, Kind::Audio))
-            });
+        let plays = self.view.as_mut().is_some_and(|v| {
+            v.as_any().downcast_ref::<VideoView>().is_some_and(|v| v.playing() && !matches!(self.kind, Kind::Audio))
+        });
+        let awake = !minimized && (plays || self.slides.is_some());
         if awake != self.awake {
             self.awake = awake;
             let more = if awake { ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED } else { Default::default() };
@@ -1282,10 +1284,10 @@ impl App {
     fn release(&mut self, px: i32, py: i32) {
         let s = self.scale();
         self.ui.release(px as f32 / s, py as f32 / s);
-        if std::mem::take(&mut self.pressed) {
-            if let Some(v) = &mut self.view {
-                v.release();
-            }
+        if std::mem::take(&mut self.pressed)
+            && let Some(v) = &mut self.view
+        {
+            v.release();
         }
         self.drag_out = None;
         self.dirty = true;
@@ -1503,10 +1505,6 @@ impl App {
                     let all = files::ask_for_files(HWND(hwnd as *mut _));
                     post(move |a| a.dropped(all));
                 });
-            }
-            Cmd::OpenPath(p) => {
-                self.back.clear();
-                self.open(p);
             }
             Cmd::OpenInside(p) => {
                 if let Some(path) = path {
@@ -1780,14 +1778,22 @@ impl App {
     }
 
     pub fn paint(&mut self) {
-        if let Err(e) = self.try_paint(true) {
-            let _ = e;
-            self.make_new();
+        if self.try_paint(true).is_err() {
+            // Once can happen, for example while the window changes its size. Again and again is something else.
+            self.bad_paints += 1;
+            if self.g.lost() || self.bad_paints == 3 {
+                self.make_new();
+            }
+            self.next = Some(Instant::now() + Duration::from_millis(if self.bad_paints > 3 { 1000 } else { 50 }));
+        } else {
+            self.bad_paints = 0;
         }
     }
 
     /// The driver was updated, or the graphics card went away: everything is made again.
-    fn make_new(&mut self) {
+    pub fn make_new(&mut self) {
+        let spot = self.view.as_ref().and_then(|v| v.spot());
+        self.leave_view();
         self.view = None;
         self.player = None;
         self.jobs();
@@ -1800,6 +1806,7 @@ impl App {
             Err(_) => std::process::exit(1),
         }
         self.reopen();
+        self.spot = spot;
     }
 
     pub fn try_paint(&mut self, show: bool) -> Result<Option<Vec<u8>>> {
@@ -1862,7 +1869,6 @@ impl App {
             cmds: &mut asked,
             bar,
             full: self.full.on.get(),
-            now: self.started.elapsed().as_secs_f64(),
         };
         let mut again: Option<f64> = None;
         if let Some(v) = &mut self.view {
@@ -1933,11 +1939,11 @@ impl App {
                 self.note = None;
             }
         }
-        if let Some(m) = &mut self.menu {
-            if let Some(c) = draw_menu(&mut pen, m, whole) {
-                self.menu = None;
-                cmds.push(c);
-            }
+        if let Some(m) = &mut self.menu
+            && let Some(c) = draw_menu(&mut pen, m, whole)
+        {
+            self.menu = None;
+            cmds.push(c);
         }
         if let Some(q) = &self.question {
             pen.p.fill(whole, BLACK.alpha(if t.dark { 0.5 } else { 0.3 }));

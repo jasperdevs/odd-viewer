@@ -9,7 +9,6 @@ use windows::Win32::Foundation::HWND;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Open,
-    OpenPath(PathBuf),
     /// Something from inside an archive: opens in this window, and Back returns.
     OpenInside(PathBuf),
     Back,
@@ -38,7 +37,6 @@ pub enum Cmd {
     SaveCopy,
     Play,
     Seek(f64),
-    SeekTo(f64),
     Frame(i32),
     Volume(f32),
     Mute,
@@ -62,7 +60,6 @@ pub enum Cmd {
     More(Rect),
     Say(String),
     SetText(String, String),
-    Password(String),
     Nothing,
 }
 
@@ -103,7 +100,6 @@ pub struct Stage<'a> {
     /// How much of the bar can be seen, from 0 to 1.
     pub bar: f32,
     pub full: bool,
-    pub now: f64,
 }
 
 pub const BAR: f32 = 40.0;
@@ -253,10 +249,6 @@ pub trait View {
     /// Has to be drawn again without anybody doing something. In how many seconds.
     fn moves(&self) -> Option<f64> {
         None
-    }
-    /// Black around it, as in a cinema.
-    fn is_dark(&self) -> bool {
-        false
     }
     /// Where it stands, for when the file is opened again.
     fn spot(&self) -> Option<(f64, f64)> {

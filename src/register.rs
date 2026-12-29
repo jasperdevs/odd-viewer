@@ -133,18 +133,23 @@ fn command_folder() -> std::path::PathBuf {
 }
 
 /// The path of this person, as it is written: names such as %USERPROFILE% stay in it.
-fn own_path() -> String {
+/// Nothing when Windows can't say it. Then it must not be written either, or the rest of it would be lost.
+fn own_path() -> Option<String> {
     let mut n = 0u32;
     let how = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
     unsafe {
-        if RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, None, Some(&mut n)).is_err() {
-            return String::new();
+        let e = RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, None, Some(&mut n));
+        if e == windows::Win32::Foundation::ERROR_FILE_NOT_FOUND {
+            return Some(String::new());
         }
+        e.ok().ok()?;
         let mut b = vec![0u16; n as usize / 2 + 1];
-        let _ =
-            RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n));
+        n = b.len() as u32 * 2;
+        RegGetValueW(HKEY_CURRENT_USER, PLACE, w!("Path"), how, None, Some(b.as_mut_ptr() as *mut _), Some(&mut n))
+            .ok()
+            .ok()?;
         let end = b.iter().position(|c| *c == 0).unwrap_or(b.len());
-        String::from_utf16_lossy(&b[..end])
+        String::from_utf16(&b[..end]).ok()
     }
 }
 
@@ -154,7 +159,7 @@ fn same(a: &str, folder: &std::path::Path) -> bool {
 
 pub fn has_command() -> bool {
     let f = command_folder();
-    own_path().split(';').any(|p| same(p, &f))
+    own_path().unwrap_or_default().split(';').any(|p| same(p, &f))
 }
 
 /// True when it is as it was asked for.
@@ -165,10 +170,10 @@ pub fn set_command(on: bool) -> bool {
     if on && !f.join("oddviewer.exe").exists() {
         return false;
     }
-    if has_command() == on {
+    let Some(old) = own_path() else { return false };
+    if old.split(';').any(|p| same(p, &f)) == on {
         return true;
     }
-    let old = own_path();
     let mut all: Vec<&str> = old.split(';').filter(|p| !p.is_empty() && !same(p, &f)).collect();
     let own = f.to_string_lossy().into_owned();
     if on {

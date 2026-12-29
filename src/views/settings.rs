@@ -392,7 +392,7 @@ fn make(g: Rc<Gfx>, what: What) -> Result<()> {
             style: CS_HREDRAW | CS_VREDRAW,
             lpfnWndProc: Some(proc),
             hInstance: instance,
-            hIcon: LoadIconW(Some(instance), PCWSTR(1 as *const u16)).unwrap_or_default(),
+            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::dangling::<u16>())).unwrap_or_default(),
             lpszClassName: w!("OddViewerSettings"),
             ..Default::default()
         };

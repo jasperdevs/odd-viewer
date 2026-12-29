@@ -8,10 +8,7 @@ pub fn read(s: &str, folder: Option<&Path>) -> Vec<Block> {
     let folder = folder.map(|f| f.to_owned());
     let picture = move |src: &str| {
         // Only what lies on this PC. Nothing is ever fetched, so nobody learns that you read it.
-        if src.contains("://") || src.starts_with("data:") {
-            return None;
-        }
-        let p = folder.as_ref()?.join(super::web::unpercent(src.split(['?', '#']).next()?));
+        let p = crate::files::named_in(folder.as_ref()?, src.split(['?', '#']).next()?, true)?;
         std::fs::read(p).ok()
     };
     // What stands between three lines at the top is about the file and not a part of it.
@@ -132,10 +129,8 @@ pub fn read(s: &str, folder: Option<&Path>) -> Vec<Block> {
             Event::Rule => out.push(Block::Line),
             Event::TaskListMarker(on) => mark = if on { "\u{2611}" } else { "\u{2610}" }.into(),
             Event::Html(h) => html += &h,
-            Event::InlineHtml(h) => {
-                if h.starts_with("<br") {
-                    runs.add("\n", style, None);
-                }
+            Event::InlineHtml(h) if h.starts_with("<br") => {
+                runs.add("\n", style, None);
             }
             Event::FootnoteReference(n) => runs.add(&format!("[{n}]"), style, None),
             _ => {}

@@ -45,7 +45,6 @@ pub struct PictureView {
     frame: Option<(Arc<Pixels>, Instant, Duration)>,
     frame_bitmap: Option<ID2D1Bitmap1>,
     close_up: Option<CloseUp>,
-    asked: Option<(f32, i64, i64)>,
     pub paused: bool,
     first: bool,
 }
@@ -86,7 +85,6 @@ impl PictureView {
             frame: None,
             frame_bitmap: None,
             close_up: None,
-            asked: None,
             paused: false,
             first: true,
         }
@@ -319,7 +317,7 @@ impl PictureView {
                 let to = rect(area.x.round(), area.y.round(), area.w.round(), area.h.round());
                 // In place of the blurred one, not on top of it.
                 st.pen.p.clip(to);
-                let under = if st.pen.t.dark { st.pen.t.page } else { st.pen.t.page };
+                let under = if st.full && !st.pen.t.contrast { crate::theme::BLACK } else { st.pen.t.page };
                 st.pen.p.fill(to, under);
                 if !self.picture.opaque && st.s.yes("checkers") {
                     let (x, y) = ((area.x + self.place.x).round(), (area.y + self.place.y).round());

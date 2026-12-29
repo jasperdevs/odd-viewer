@@ -3,6 +3,7 @@
 use crate::doc::{markdown::unbase64, web, xml};
 use crate::picture::{Pixels, decode};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -22,6 +23,8 @@ pub struct Part {
 
 #[derive(Default)]
 pub struct Model {
+    /// How much was read for it, so that a small file can't ask for endless work.
+    work: usize,
     pub corners: Vec<Corner>,
     pub parts: Vec<Part>,
     pub pictures: Vec<Pixels>,
@@ -258,10 +261,7 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
 
 /// A file that a model names. Only from its own folder: a model must not reach into the network or other places.
 fn beside(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
-    let name = web::unpercent(name).replace('\\', "/");
-    let name = name.trim_start_matches("./");
-    let bad = name.starts_with('/') || name.contains(':') || name.split('/').any(|p| p == "..");
-    (!bad).then(|| folder.join(name))
+    crate::files::named_in(folder, name, false)
 }
 
 fn ply(d: &[u8]) -> Option<Model> {
@@ -324,6 +324,10 @@ fn ply(d: &[u8]) -> Option<Model> {
     let mut points: Vec<Corner> = vec![];
     let mut m = Model { up: 2, ..Default::default() };
     for (name, many, values) in &parts {
+        // Without values nothing would be read, and it would never end.
+        if values.is_empty() && *many > 0 {
+            return None;
+        }
         let has_normal = values.iter().any(|v| v.0 == "nx");
         for _ in 0..*many {
             let mut c = Corner { color: GREY, ..Default::default() };
@@ -354,6 +358,9 @@ fn ply(d: &[u8]) -> Option<Model> {
                     "blue" | "b" => c.color[2] = tint,
                     _ => {}
                 }
+            }
+            if points.len().max(m.corners.len()) > MOST {
+                break;
             }
             if name == "vertex" {
                 if !has_normal {
@@ -397,9 +404,17 @@ fn threemf(d: &[u8]) -> Option<Model> {
     let mut m = Model { up: 2, ..Default::default() };
     let mut items = vec![];
     roots[0].1.all("item", &mut items);
+    let mut objects = HashMap::new();
+    for (file, root) in &roots {
+        let mut all = vec![];
+        root.all("object", &mut all);
+        for o in all {
+            objects.entry((file.as_str(), o.attr("id").unwrap_or(""))).or_insert(o);
+        }
+    }
     for i in items {
         add_3mf(
-            &roots,
+            &objects,
             i.attr("path").or(i.attr("p:path")).unwrap_or(""),
             i.attr("objectid")?,
             &place(i.attr("transform")),
@@ -419,12 +434,11 @@ fn place(s: Option<&str>) -> M {
     [c(0, 0.0), c(3, 0.0), c(6, 0.0), c(9, 1.0)]
 }
 
-fn add_3mf(roots: &[(String, xml::Node)], file: &str, id: &str, by: &M, m: &mut Model, deep: u8) {
-    let Some(root) = roots.iter().find(|r| r.0 == file) else { return };
-    let mut all = vec![];
-    root.1.all("object", &mut all);
-    let Some(o) = all.into_iter().find(|o| o.attr("id") == Some(id)) else { return };
-    if deep > 8 || m.corners.len() > MOST {
+fn add_3mf(objects: &HashMap<(&str, &str), &xml::Node>, file: &str, id: &str, by: &M, m: &mut Model, deep: u8) {
+    let Some(o) = objects.get(&(file, id)) else { return };
+    // Parts can be made of parts that are made of parts. A small file could ask for more of them than there is time.
+    m.work += 1;
+    if deep > 8 || m.corners.len() > MOST || m.work > MOST {
         return;
     }
     if let Some(mesh) = o.kid("mesh") {
@@ -436,6 +450,7 @@ fn add_3mf(roots: &[(String, xml::Node)], file: &str, id: &str, by: &M, m: &mut 
             .filter(|v| v.name == "vertex")
             .map(|v| moved(by, [number(v, "x"), number(v, "y"), number(v, "z")], 1.0))
             .collect();
+        m.work += points.len();
         for t in mesh.kid("triangles").into_iter().flat_map(|t| &t.kids).filter(|t| t.name == "triangle") {
             let p = |a: &str| t.attr(a).and_then(|v| v.parse::<usize>().ok()).and_then(|i| points.get(i)).copied();
             if let (Some(a), Some(b), Some(c)) = (p("v1"), p("v2"), p("v3")) {
@@ -446,7 +461,7 @@ fn add_3mf(roots: &[(String, xml::Node)], file: &str, id: &str, by: &M, m: &mut 
     for c in o.kid("components").into_iter().flat_map(|c| &c.kids).filter(|c| c.name == "component") {
         let to = times(by, &place(c.attr("transform")));
         add_3mf(
-            roots,
+            objects,
             c.attr("path").or(c.attr("p:path")).unwrap_or(file),
             c.attr("objectid").unwrap_or(""),
             &to,
@@ -472,9 +487,11 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
         }
     };
     let list = |v: &Value, n: &str| v[n].as_array().cloned().unwrap_or_default();
-    let buffers: Vec<Vec<u8>> = list(&json, "buffers")
+    let buffers: Vec<Cow<[u8]>> = list(&json, "buffers")
         .iter()
-        .map(|b| b["uri"].as_str().map_or_else(|| Some(own.to_vec()), load).unwrap_or_default())
+        .map(|b| {
+            b["uri"].as_str().map_or_else(|| Some(Cow::Borrowed(own)), |u| load(u).map(Cow::Owned)).unwrap_or_default()
+        })
         .collect();
     let size = |v: &Value, n: &str| v[n].as_u64().unwrap_or(0) as usize;
     let view = |i: usize| -> Option<(&[u8], usize)> {
@@ -536,8 +553,12 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
     to_do.extend(roots.iter().filter_map(|n| Some((n.as_u64()? as usize, ONE, 0))));
     while let Some((n, by, deep)) = to_do.pop() {
         let Some(node) = json["nodes"].get(n) else { continue };
-        if deep > 60 || m.corners.len() > MOST {
+        m.work += 1;
+        if deep > 60 {
             continue;
+        }
+        if m.corners.len() > MOST || m.work > MOST || to_do.len() > 1_000_000 {
+            break;
         }
         let own = if let Some(v) = floats(&node["matrix"]).filter(|v| v.len() == 16) {
             std::array::from_fn(|c| std::array::from_fn(|r| v[c * 4 + r]))
@@ -556,7 +577,11 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
         let by = times(&by, &own);
         to_do.extend(list(node, "children").iter().filter_map(|c| Some((c.as_u64()? as usize, by, deep + 1))));
         let Some(mesh) = node["mesh"].as_u64().and_then(|i| json["meshes"].get(i as usize)) else { continue };
-        for p in list(mesh, "primitives") {
+        for p in mesh["primitives"].as_array().into_iter().flatten() {
+            if m.corners.len() > MOST || m.work > MOST {
+                break;
+            }
+            m.work += 1;
             if p["mode"].as_u64().unwrap_or(4) != 4 {
                 continue;
             }
@@ -589,6 +614,7 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
                 Some((i, 1)) => i.into_iter().map(|i| i as usize).collect(),
                 _ => (0..at.len() / 3).collect(),
             };
+            m.work += order.len() + at.len() / 3;
             for t in order.chunks_exact(3) {
                 if t.iter().any(|i| i * 3 + 2 >= at.len()) {
                     continue;

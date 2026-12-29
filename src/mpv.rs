@@ -49,6 +49,7 @@ macro_rules! functions {
     ($($name:ident: fn($($t:ty),*) $(-> $r:ty)?;)*) => {
         pub struct Lib { $(pub $name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* }
         impl Lib {
+            #[allow(clippy::missing_transmute_annotations)]
             unsafe fn load(m: windows::Win32::Foundation::HMODULE) -> Option<Lib> {
                 unsafe { Some(Lib { $($name: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(
                     GetProcAddress(m, PCSTR(concat!("mpv_", stringify!($name), "\0").as_ptr()))?),)* }) }
@@ -161,6 +162,8 @@ impl Player {
                 ("config", "no"),
                 ("terminal", "no"),
                 ("load-scripts", "no"),
+                // A video can name addresses in the web. Nothing is ever fetched.
+                ("access-references", "no"),
                 ("ytdl", "no"),
                 ("osc", "no"),
                 ("osd-level", "0"),

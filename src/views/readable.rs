@@ -1,5 +1,6 @@
 //! What a screen reader is told: every button and row with its name, where it is, and that it can be pressed.
 
+#![allow(clippy::upper_case_acronyms, non_upper_case_globals)]
 use crate::ui::{Role, Ui, Widget};
 use std::collections::BTreeMap;
 use std::sync::Mutex;

@@ -23,9 +23,11 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     let big = b.number(2)? == 2;
     b.take(6)?;
     let (channels, h, w, depth, mode) = (b.number(2)?, b.number(4)?, b.number(4)?, b.number(2)?, b.number(2)?);
-    if w == 0 || h == 0 || w.checked_mul(h)? > 1 << 30 || !matches!(depth, 8 | 16 | 32) {
+    if w == 0 || h == 0 || channels == 0 || channels > 56 || !matches!(depth, 8 | 16 | 32) {
         return None;
     }
+    // The planes and the finished picture.
+    super::decode::room(w, h, 4 + channels.min(5) + depth / 8)?;
     let n = b.number(4)?;
     let palette = b.take(n)?;
     let n = b.number(4)?;
@@ -37,17 +39,17 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     let line = w * bytes;
     let used = channels.min(5);
     let mut planes = vec![vec![0u8; w * h]; used];
-    let lengths: Vec<usize> = if packed == 1 {
-        (0..h * channels).map(|_| b.number(if big { 4 } else { 2 })).collect::<Option<_>>()?
+    let lengths: Option<Vec<usize>> = if packed == 1 {
+        Some((0..h * channels).map(|_| b.number(if big { 4 } else { 2 })).collect::<Option<_>>()?)
     } else if packed == 0 {
-        vec![line; h * channels]
+        None
     } else {
         return None;
     };
     let mut row = vec![0u8; line];
     for c in 0..used {
         for y in 0..h {
-            let from = b.take(lengths[c * h + y])?;
+            let from = b.take(lengths.as_ref().map_or(line, |l| l[c * h + y]))?;
             if packed == 1 {
                 unpack(from, &mut row)
             } else {

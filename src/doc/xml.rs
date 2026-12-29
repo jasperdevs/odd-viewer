@@ -34,6 +34,13 @@ impl Node {
         }
     }
 
+    /// Those with this name that are not inside another one of them.
+    pub fn outer<'a>(&'a self, name: &str, out: &mut Vec<&'a Node>) {
+        for k in &self.kids {
+            if k.name == name { out.push(k) } else { k.outer(name, out) }
+        }
+    }
+
     pub fn words(&self) -> String {
         self.text.clone() + &self.kids.iter().map(|k| k.words()).collect::<String>()
     }
@@ -89,10 +96,8 @@ pub fn read(s: &str, web: bool) -> Node {
         let (mut i, mut quote) = (next + 1, 0u8);
         while i < b.len() {
             match b[i] {
-                c if quote != 0 => {
-                    if c == quote {
-                        quote = 0;
-                    }
+                c if quote != 0 && c == quote => {
+                    quote = 0;
                 }
                 b'"' | b'\'' => quote = b[i],
                 b'>' => break,

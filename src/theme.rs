@@ -47,7 +47,6 @@ impl Color {
     }
 }
 
-pub const BRAND: Color = rgb(0x5f7a0a);
 pub const WHITE: Color = rgb(0xffffff);
 pub const BLACK: Color = rgb(0x000000);
 

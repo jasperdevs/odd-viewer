@@ -97,7 +97,7 @@ impl Word<'_> {
         }
         // Words in a box
         let mut boxes = vec![];
-        n.all("txbxContent", &mut boxes);
+        n.outer("txbxContent", &mut boxes);
         for b in boxes {
             self.body(b);
         }
@@ -377,7 +377,7 @@ impl Open<'_> {
 
     fn table(&mut self, t: &Node) {
         let (mut rows, mut all) = (vec![], vec![]);
-        t.all("table-row", &mut all);
+        t.outer("table-row", &mut all);
         for r in all {
             let mut row = vec![];
             for c in r.kids.iter().filter(|c| c.name == "table-cell") {

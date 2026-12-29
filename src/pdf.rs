@@ -33,6 +33,7 @@ macro_rules! functions {
         #[allow(non_snake_case)]
         struct Lib { $($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* }
         impl Lib {
+            #[allow(clippy::missing_transmute_annotations)]
             unsafe fn load(m: windows::Win32::Foundation::HMODULE) -> Option<Lib> {
                 unsafe { Some(Lib { $($name: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(
                     GetProcAddress(m, PCSTR(concat!("FPDF", stringify!($name), "\0").as_ptr()))
@@ -278,6 +279,8 @@ impl Doc {
                 })
                 .collect::<Vec<_>>();
             let d = Doc { l, h, form, pages: VecDeque::new(), sizes, _access: access, _file: file, _info: info };
+            // Closing it takes the lock itself.
+            drop(_one);
             if d.sizes.is_empty() { Err(why("There are no pages in it.")) } else { Ok(d) }
         }
     }
