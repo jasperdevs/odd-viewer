@@ -2,15 +2,19 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod archive;
 mod commands;
+mod doc;
 mod files;
 mod gfx;
 mod highlight;
 mod mpv;
+mod pdf;
 mod picture;
 mod preview;
 mod register;
 mod settings;
+mod table;
 mod testing;
 mod theme;
 mod ui;

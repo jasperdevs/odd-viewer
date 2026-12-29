@@ -1,7 +1,11 @@
 //! One file for each kind of thing that can be looked at.
 
 pub mod bytes;
+pub mod document;
+pub mod grid;
+pub mod list;
 pub mod other;
+pub mod pdf;
 pub mod picture;
 pub mod readable;
 pub mod settings;
@@ -22,10 +26,11 @@ pub enum As {
     Bytes,
 }
 
-pub type Made = Result<Box<dyn FnOnce(&mut App) -> Box<dyn View> + Send>, String>;
+/// What the thread of the window does with it. Nothing comes back when something else was opened instead.
+pub type Made = Result<Box<dyn FnOnce(&mut App) -> Option<Box<dyn View>> + Send>, String>;
 
 fn ready(v: impl View + Send + 'static) -> Made {
-    Ok(Box::new(move |_| Box::new(v)))
+    Ok(Box::new(move |_| Some(Box::new(v))))
 }
 
 /// More than this is shown as bytes, which needs no memory at all.
@@ -45,6 +50,18 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
         (As::Bytes, _) => ready(bytes()?),
         (As::Text, _) | (_, Kind::Text) if about.len() > MOST_TEXT => ready(bytes()?),
         (As::Text, _) | (_, Kind::Text) => text(),
+        (_, Kind::Document) => ready(document::DocumentView::new(crate::doc::read(path)?)),
+        (_, Kind::Pdf) => ready(pdf::PdfView::new(path, None)?),
+        (_, Kind::Table) => ready(grid::GridView::new(crate::table::read(path)?)),
+        (_, Kind::Folder) => ready(list::ListView::folder(path)?),
+        (_, Kind::Archive) if matches!(files::ends_with(path).as_str(), "cbz" | "cbr" | "cb7" | "cbt") => {
+            let pages = crate::archive::pages(path)?;
+            Ok(Box::new(move |a| {
+                a.open_pages(pages);
+                None
+            }))
+        }
+        (_, Kind::Archive) => ready(list::ListView::archive(path)?),
         _ => ready(other::Other::new(path, files::type_words(path))),
     }
 }

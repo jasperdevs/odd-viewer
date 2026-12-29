@@ -78,9 +78,6 @@ pub fn read_text(data: Vec<u8>) -> (Vec<u8>, &'static str) {
         }
         return (e.decode_without_bom_handling(&data[skip..]).0.into_owned().into_bytes(), e.name());
     }
-    if std::str::from_utf8(&data).is_ok() {
-        return (data, "UTF-8");
-    }
     // Two bytes for each letter, but nobody said so.
     let some = &data[..data.len().min(4000)];
     let zeros = |odd: usize| some.iter().skip(odd).step_by(2).filter(|b| **b == 0).count() * 4 > some.len();
@@ -89,6 +86,9 @@ pub fn read_text(data: Vec<u8>) -> (Vec<u8>, &'static str) {
     }
     if zeros(0) {
         return (encoding_rs::UTF_16BE.decode_without_bom_handling(&data).0.into_owned().into_bytes(), "UTF-16BE");
+    }
+    if std::str::from_utf8(&data).is_ok() {
+        return (data, "UTF-8");
     }
     // What the older programs of this PC write.
     let own = unsafe { windows::Win32::Globalization::GetACP() };
@@ -382,6 +382,13 @@ impl TextView {
     }
 }
 
+/// One step larger or smaller.
+pub fn other_size(s: &Settings, larger: bool) -> String {
+    let all = [12, 14, 16, 18, 20, 24];
+    let i = all.iter().position(|a| *a == s.number("text-size") as i32).unwrap_or(1) as i32 + if larger { 1 } else { -1 };
+    all[i.clamp(0, 5) as usize].to_string()
+}
+
 /// Everywhere the words are, large and small letters alike.
 pub fn find_all(text: &[u8], what: &str, most: usize) -> Vec<usize> {
     let w = what.as_bytes();
@@ -455,6 +462,9 @@ impl View for TextView {
         if self.rest != 0.0 {
             st.pen.ui.again = true;
         }
+        if self.lines.text.is_empty() {
+            st.say("", "The file is empty.");
+        }
         let picked = self.picked();
         st.pen.p.clip(st.area);
         let mut y = st.area.y + 8.0 - self.off;
@@ -510,11 +520,12 @@ impl View for TextView {
         }
         st.pen.p.unclip();
         // By lines, because how high all of them are nobody knows before they were set.
+        let fits = self.top == 0 && self.off == 0.0 && i == self.lines.len() && y <= st.area.bottom();
         let shown = ((i - self.top) as f32 - 1.0).max(1.0);
         let h = self.height(st, self.top);
         let mut at = (self.top as f32 + self.off / h) * st.area.h / shown;
         let all = (self.lines.len() as f32 + 1.0) * st.area.h / shown;
-        if st.pen.scrollbar("text scroll", st.area, &mut at, all) {
+        if !fits && st.pen.scrollbar("text scroll", st.area, &mut at, all) {
             let line = at * shown / st.area.h;
             self.top = (line as usize).min(self.lines.len() - 1);
             self.off = line.fract() * self.height(st, self.top);
@@ -591,10 +602,7 @@ impl View for TextView {
 
     fn wheel(&mut self, _x: f32, _y: f32, dx: f32, dy: f32, m: Mods, s: &Settings) -> Option<Cmd> {
         if m.ctrl {
-            let all = [12, 14, 16, 18, 20, 24];
-            let now = s.number("text-size") as i32;
-            let i = all.iter().position(|a| *a == now).unwrap_or(1) as i32 + dy.signum() as i32;
-            return Some(Cmd::SetText("text-size".into(), all[i.clamp(0, 5) as usize].to_string()));
+            return Some(Cmd::SetText("text-size".into(), other_size(s, dy > 0.0)));
         }
         let across = if m.shift { dy } else { -dx };
         if across != 0.0 && !self.form.2 {
@@ -656,10 +664,7 @@ impl View for TextView {
                 s.set("wrap", if s.yes("wrap") { "no" } else { "yes" });
             }
             Cmd::Zoom(z) => {
-                let all = [12, 14, 16, 18, 20, 24];
-                let i = all.iter().position(|a| *a == s.number("text-size") as i32).unwrap_or(1) as i32;
-                let i = (i + if *z > 1.0 { 1 } else { -1 }).clamp(0, 5);
-                s.set("text-size", &all[i as usize].to_string());
+                s.set("text-size", &other_size(s, *z > 1.0));
             }
             Cmd::Fit => {
                 s.set("text-size", "14");

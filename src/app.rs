@@ -83,6 +83,14 @@ struct Question {
     cmd: Cmd,
 }
 
+/// Where you come back to: the list stands there as you left it.
+struct Before {
+    path: PathBuf,
+    list: Vec<PathBuf>,
+    kind: Kind,
+    view: Option<Box<dyn View>>,
+}
+
 pub struct App {
     pub hwnd: HWND,
     g: Rc<Gfx>,
@@ -101,7 +109,9 @@ pub struct App {
     list: Vec<PathBuf>,
     list_folder: Option<PathBuf>,
     direction: i32,
-    back: Vec<(PathBuf, Vec<PathBuf>)>,
+    back: Vec<Before>,
+    /// The comic whose pages are shown.
+    book: Option<(PathBuf, Vec<PathBuf>)>,
     store: Arc<Store>,
     player: Option<Rc<Player>>,
     pub full: Full,
@@ -163,6 +173,7 @@ pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started
             let p = p.to_owned();
             post(move |a| a.picture_ready(&p));
         });
+        std::thread::spawn(|| crate::archive::tidy(false));
         // The file is read while Windows still makes the window.
         let path = path.map(|p| std::path::absolute(&p).unwrap_or(p));
         let early = path.as_deref().and_then(files::kind_by_name);
@@ -229,6 +240,7 @@ pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started
             list_folder: None,
             direction: 1,
             back: vec![],
+            book: None,
             store,
             player: None,
             full: Full::new(),
@@ -284,6 +296,7 @@ pub fn run(path: Option<PathBuf>, test: Option<PathBuf>, settings: bool, started
         if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
             drop(app);
         }
+        crate::archive::tidy(true);
         Ok(())
     }
 }
@@ -687,6 +700,9 @@ impl App {
         self.menu = None;
         self.pending = Some(Instant::now());
         self.dirty = true;
+        if self.book.as_ref().is_some_and(|b| !b.1.contains(&path)) {
+            self.book = None;
+        }
         self.path = Some(path.clone());
         self.changed = None;
         self.set_title();
@@ -755,12 +771,22 @@ impl App {
             a.kind = kind;
             match made {
                 Ok(make) => {
-                    let v = make(a);
-                    a.show(v);
+                    if let Some(v) = make(a) {
+                        a.show(v);
+                    }
                 }
                 Err(why) => a.trouble(turn, "This file can't be opened", &why),
             }
         });
+    }
+
+    /// A comic: its pages are a folder of their own.
+    pub fn open_pages(&mut self, pages: Vec<PathBuf>) {
+        let first = pages[0].clone();
+        self.list_folder = first.parent().map(|p| p.to_owned());
+        self.book = self.path.clone().map(|b| (b, pages.clone()));
+        self.list = pages;
+        self.open(first);
     }
 
     pub fn trouble(&mut self, turn: u64, title: &str, why: &str) {
@@ -1009,6 +1035,9 @@ impl App {
     }
 
     pub fn name(&self) -> String {
+        if let Some((b, _)) = &self.book {
+            return b.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        }
         self.path.as_ref().map_or(String::new(), |p| {
             p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
         })
@@ -1305,17 +1334,33 @@ impl App {
                 self.open(p);
             }
             Cmd::OpenInside(p) => {
-                if let Some(now) = path {
-                    self.back.push((now, std::mem::take(&mut self.list)));
+                if let Some(path) = path {
+                    let view = self.view.take_if(|v| v.as_any().is::<views::list::ListView>());
+                    self.back.push(Before { path, list: std::mem::take(&mut self.list), kind: self.kind, view });
                     self.list_folder = None;
                 }
                 self.open(p);
             }
             Cmd::Back => {
-                if let Some((p, list)) = self.back.pop() {
-                    self.list_folder = p.parent().map(|p| p.to_owned());
-                    self.list = list;
-                    self.open(p);
+                if let Some(b) = self.back.pop() {
+                    self.list_folder = b.path.parent().map(|p| p.to_owned());
+                    self.list = b.list;
+                    self.book = None;
+                    match b.view {
+                        Some(v) => {
+                            self.leave_view();
+                            self.turn += 1;
+                            self.path = Some(b.path);
+                            self.kind = b.kind;
+                            self.set_title();
+                            self.show(v);
+                        }
+                        None => self.open(b.path),
+                    }
+                } else if self.kind == Kind::Folder
+                    && let Some(p) = path.as_deref().and_then(|p| p.parent())
+                {
+                    self.open(p.to_owned());
                 }
             }
             Cmd::Step(d) => self.step(d),
@@ -1455,7 +1500,7 @@ impl App {
 
     fn delete(&mut self, for_good: bool) {
         let Some(p) = self.path.clone().filter(|p| p.is_file()) else { return };
-        if self.back.iter().any(|b| b.0 != p) {
+        if p.starts_with(crate::archive::place()) {
             return self.say("This file is inside an archive");
         }
         // The next one is on the screen before Windows is done with this one.
@@ -1608,6 +1653,7 @@ impl App {
         let want = !hides || !rests || (over && !self.full.on.get()) || self.menu.is_some() || self.ui.ring || self.ui.active != 0;
         let bar = self.ui.fade(id("the bar"), want as u8 as f32, if want { 100.0 } else { 250.0 });
         let t = self.t.clone();
+        let title = if self.path.is_some() { self.name() } else { "OddViewer".to_string() };
         let mut st = Stage {
             pen: Pen { g: &self.g, p, ui: &mut self.ui, t: &t },
             area,
@@ -1663,10 +1709,7 @@ impl App {
                 }
             }
             let x = 12.0;
-            let name = self
-                .path
-                .as_ref()
-                .map_or("OddViewer".to_string(), |p| p.file_name().map_or(p.to_string_lossy(), |n| n.to_string_lossy()).into_owned());
+            let name = title;
             let room = whole.w - 3.0 * BUTTON - 24.0;
             let count = match self.path.as_ref().and_then(|p| self.list.iter().position(|q| q == p)) {
                 Some(i) if self.list.len() > 1 => {

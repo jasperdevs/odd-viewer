@@ -44,6 +44,27 @@ pub fn file(path: &Path, wanted: &dyn Fn() -> bool) -> Answer {
     Ok(p)
 }
 
+/// A picture that is inside a document. Not larger than a page needs it.
+pub fn memory(data: Vec<u8>) -> Option<Pixels> {
+    let p = bytes(data, Path::new("")).ok()?;
+    let mut now = crate::views::picture::turned(p.levels.first()?, p.turn);
+    while now.w.max(now.h) > 3000 {
+        now = now.half();
+    }
+    Some(now)
+}
+
+/// Asks only the first bytes.
+pub fn size_of(data: &[u8]) -> Option<(u32, u32)> {
+    if data.starts_with(b"\xff\xd8") {
+        let (w, h) = jpeg_size(data)?;
+        let turned = facts_of(data).1.is_some_and(|t| t.quarter % 2 == 1);
+        return Some(if turned { (h, w) } else { (w, h) });
+    }
+    let known = image::ImageReader::new(Cursor::new(data)).with_guessed_format().ok().and_then(|r| r.into_dimensions().ok());
+    known.or_else(|| memory(data.to_vec()).map(|p| (p.w, p.h)))
+}
+
 pub fn why(e: &std::io::Error) -> String {
     match e.kind() {
         std::io::ErrorKind::NotFound => "It is no longer there. Maybe it was moved or renamed.".into(),

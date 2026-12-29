@@ -59,6 +59,7 @@ pub mod icons {
     pub const LINK: char = '\u{E71B}';
     pub const PIN: char = '\u{E718}';
     pub const SLIDES: char = '\u{E786}';
+    pub const CONTENTS: char = '\u{E8FD}';
     pub const CODE: char = '\u{E943}';
     pub const FIT: char = '\u{E9A6}';
     pub const KEYBOARD: char = '\u{E765}';

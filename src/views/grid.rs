@@ -1,0 +1,450 @@
+//! A table. Only the cells you see are looked at, in both directions.
+
+use super::text::{Find, find_bar, other_size};
+use crate::gfx::*;
+use crate::settings::Settings;
+use crate::table::{Sheet, letters};
+use crate::ui::*;
+use crate::view::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use windows::Win32::Foundation::HWND;
+
+pub struct GridView {
+    sheets: Arc<Vec<(String, Sheet)>>,
+    now: usize,
+    widths: Vec<f32>,
+    form: (usize, f32),
+    /// In rows, because there can be more of them than points a number can count.
+    top: f64,
+    rest: f64,
+    left: f32,
+    rows: f64,
+    row: f32,
+    head: f32,
+    side: f32,
+    area: Rect,
+    cell: Option<(usize, usize)>,
+    to: (usize, usize),
+    picking: bool,
+    finding: bool,
+    field: Field,
+    found: Vec<(usize, usize)>,
+    at: usize,
+    search: Arc<AtomicU64>,
+    look: bool,
+}
+
+const PAD: f32 = 10.0;
+
+impl GridView {
+    pub fn new(sheets: Vec<(String, Sheet)>) -> GridView {
+        GridView {
+            now: sheets.iter().position(|s| s.1.height() > 0).unwrap_or(0),
+            sheets: Arc::new(sheets),
+            widths: vec![],
+            form: (usize::MAX, 0.0),
+            top: 0.0,
+            rest: 0.0,
+            left: 0.0,
+            rows: 1.0,
+            row: 28.0,
+            head: 28.0,
+            side: 40.0,
+            area: Rect::default(),
+            cell: None,
+            to: (0, 0),
+            picking: false,
+            finding: false,
+            field: Field::default(),
+            found: vec![],
+            at: 0,
+            search: Default::default(),
+            look: false,
+        }
+    }
+
+    fn sheet(&self) -> &Sheet {
+        &self.sheets[self.now].1
+    }
+
+    fn first(&self) -> usize {
+        self.sheet().has_head() as usize
+    }
+
+    fn many(&self) -> usize {
+        self.sheet().height().saturating_sub(self.first())
+    }
+
+    fn most(&self) -> f64 {
+        (self.many() as f64 + 2.5 - self.rows).max(0.0)
+    }
+
+    fn at(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        let r = self.top + ((y - self.area.y - self.head) / self.row) as f64;
+        if y < self.area.y + self.head || r < 0.0 || r as usize >= self.many() {
+            return None;
+        }
+        let mut cx = self.area.x + self.side - self.left;
+        for (c, w) in self.widths.iter().enumerate() {
+            cx += w;
+            if x < cx {
+                return Some((r as usize + self.first(), c));
+            }
+        }
+        None
+    }
+
+    fn picked(&self) -> Option<(std::ops::RangeInclusive<usize>, std::ops::RangeInclusive<usize>)> {
+        let a = self.cell?;
+        let b = self.to;
+        Some((a.0.min(b.0)..=a.0.max(b.0), a.1.min(b.1)..=a.1.max(b.1)))
+    }
+
+    fn find(&mut self) {
+        self.found.clear();
+        let what = self.field.text.to_lowercase();
+        let turn = self.search.fetch_add(1, Ordering::SeqCst) + 1;
+        if what.is_empty() {
+            return;
+        }
+        // A large table takes a while. It is looked through beside, and the newest search is the only one that counts.
+        let (sheets, now, search) = (self.sheets.clone(), self.now, self.search.clone());
+        std::thread::spawn(move || {
+            let s = &sheets[now].1;
+            let mut found = vec![];
+            for i in 0..s.height() {
+                if i % 1000 == 0 && search.load(Ordering::SeqCst) != turn {
+                    return;
+                }
+                found.extend(s.row(i).iter().enumerate().filter(|(_, c)| c.to_lowercase().contains(&what)).map(|(c, _)| (i, c)));
+                if found.len() > 100_000 {
+                    break;
+                }
+            }
+            crate::app::post(move |a| {
+                if let Some(g) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<GridView>())
+                    && g.search.load(Ordering::SeqCst) == turn
+                {
+                    g.found = found;
+                    let from = g.top as usize;
+                    g.at = g.found.partition_point(|f| f.0 < from).min(g.found.len().saturating_sub(1));
+                    g.go_to_found();
+                }
+            });
+        });
+    }
+
+    fn go_to_found(&mut self) {
+        if let Some(f) = self.found.get(self.at) {
+            (self.cell, self.to, self.look) = (Some(*f), *f, true);
+        }
+    }
+
+    fn bring_in(&mut self) {
+        let (r, c) = self.to;
+        let r = r.saturating_sub(self.first()) as f64;
+        let whole = self.rows - 2.5;
+        if r < self.top {
+            self.top = r;
+        } else if r > self.top + whole - 1.0 {
+            self.top = (r - whole + 1.0).max(0.0);
+        }
+        self.rest = 0.0;
+        let x: f32 = self.widths[..c.min(self.widths.len())].iter().sum();
+        let w = self.widths.get(c).copied().unwrap_or(0.0);
+        let room = self.area.w - self.side - 20.0;
+        self.left = self.left.min(x).max((x + w - room).min(x)).max(0.0);
+    }
+}
+
+impl View for GridView {
+    fn paint(&mut self, st: &mut Stage) {
+        self.area = st.area;
+        let a = st.area;
+        let z = st.s.number("text-size") / 14.0;
+        let font = Font { size: 14.0 * z, ..TEXT };
+        let small = Font { size: 12.0 * z, ..TEXT };
+        if self.form != (self.now, z) {
+            // What the first rows need says how wide the columns are.
+            let n = self.sheet().width().min(16384);
+            let mut w = vec![40.0 * z; n];
+            for i in 0..self.sheet().height().min(120) {
+                for (c, cell) in self.sheet().row(i).iter().enumerate().take(n.min(200)) {
+                    let long = cell.lines().next().unwrap_or("");
+                    let long: String = long.chars().take(80).collect();
+                    w[c] = w[c].max((st.pen.g.width(&long, font) + 2.0 * PAD + 2.0).min(340.0 * z));
+                }
+            }
+            self.widths = w;
+            self.form = (self.now, z);
+            self.row = (28.0 * z).round();
+            self.head = self.row;
+            self.side = (st.pen.g.width(&self.sheet().height().to_string(), small) + 24.0).max(40.0).round();
+        }
+        self.rows = ((a.h - self.head) / self.row) as f64;
+        if std::mem::take(&mut self.look) {
+            self.bring_in();
+        }
+        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 24.0).exp()) } else { self.rest };
+        let by = if self.rest.abs() < 0.03 { self.rest } else { by };
+        self.rest -= by;
+        let want = self.top + by;
+        self.top = want.clamp(0.0, self.most());
+        if self.top != want {
+            self.rest = 0.0;
+        }
+        st.pen.ui.again |= self.rest != 0.0;
+        let all: f32 = self.widths.iter().sum();
+        self.left = self.left.clamp(0.0, (all + self.side + 20.0 - a.w).max(0.0));
+        if self.many() == 0 && self.first() == 0 {
+            st.say("", "This sheet is empty.");
+        }
+        let t = st.pen.t;
+        let x0 = a.x + self.side - self.left;
+        // The columns you see
+        let mut shown = vec![];
+        let mut x = x0;
+        for (c, w) in self.widths.iter().enumerate() {
+            if x + w > a.x + self.side && x < a.right() {
+                shown.push((c, x, *w));
+            }
+            x += w;
+            if x > a.right() {
+                break;
+            }
+        }
+        let picked = self.picked();
+        let first = self.first();
+        st.pen.p.clip(rect(a.x, a.y + self.head, a.w, a.h - self.head));
+        let from = self.top as usize;
+        let mut y = (a.y + self.head - (self.top.fract() as f32) * self.row).round();
+        for i in from + first..self.sheet().height() {
+            if y > a.bottom() {
+                break;
+            }
+            let row = self.sheet().row(i);
+            if (i - first) % 2 == 1 {
+                st.pen.p.fill(rect(a.x + self.side, y, (all - self.left).min(a.w - self.side), self.row), t.control.alpha(0.6));
+            }
+            for (c, x, w) in &shown {
+                let r = rect(*x, y, *w, self.row);
+                if let Some((rs, cs)) = &picked
+                    && rs.contains(&i)
+                    && cs.contains(c)
+                {
+                    st.pen.p.fill(r, t.accent.alpha(0.3));
+                }
+                let Some(cell) = row.get(*c).filter(|s| !s.is_empty()) else { continue };
+                if self.finding && self.found.binary_search(&(i, *c)).is_ok() {
+                    st.pen.p.fill(r, t.mark);
+                }
+                let number = self.sheet().is_number(i, *c).unwrap_or_else(|| cell.trim().parse::<f64>().is_ok());
+                let line: String = cell.lines().next().unwrap_or("").chars().take(200).collect();
+                let align = if number { Align::Right } else { Align::Left };
+                st.pen.p.text(st.pen.g, &line, font, r.inset2(PAD, 0.0), align, t.text);
+            }
+            st.pen.p.fill(rect(a.x, y, self.side, self.row), t.page);
+            let n = (i + 1 - first).to_string();
+            st.pen.p.text(st.pen.g, &n, small, rect(a.x, y, self.side - 12.0, self.row), Align::Right, t.muted);
+            y += self.row;
+        }
+        st.pen.p.unclip();
+        // The names of the columns stay.
+        st.pen.p.fill(rect(a.x, a.y, a.w, self.head), t.page);
+        st.pen.p.clip(rect(a.x + self.side, a.y, a.w - self.side, self.head));
+        let names = if first == 1 && self.sheet().height() > 0 { self.sheet().row(0) } else { vec![] };
+        for (c, x, w) in &shown {
+            let r = rect(*x, a.y, *w, self.head).inset2(PAD, 0.0);
+            match names.get(*c) {
+                Some(n) => st.pen.p.text(st.pen.g, n.lines().next().unwrap_or(""), Font { weight: 600, ..font }, r, Align::Left, t.text),
+                None => st.pen.p.text(st.pen.g, &letters(*c), small, r, Align::Left, t.quiet),
+            }
+        }
+        st.pen.p.unclip();
+        st.pen.p.fill(rect(a.x, a.y + self.head - 1.0, a.w, 1.0), t.line.alpha(1.6));
+
+        let page = rect(a.x, a.y + self.head, a.w, a.h - self.head);
+        let unit = page.h as f64 / self.rows.max(1.0);
+        let mut at = (self.top * unit) as f32;
+        if st.pen.scrollbar("grid scroll", page, &mut at, ((self.most() + self.rows) * unit) as f32) {
+            (self.top, self.rest) = ((at as f64 / unit).clamp(0.0, self.most()), 0.0);
+        }
+        if self.finding {
+            let many = self.found.len();
+            match find_bar(st, &mut self.field, if many == 0 { 0 } else { self.at + 1 }, many) {
+                Some(Find::Changed) => self.find(),
+                Some(Find::Step(d)) if many > 0 => {
+                    self.at = (self.at as i64 + d as i64).rem_euclid(many as i64) as usize;
+                    self.go_to_found();
+                    st.pen.ui.again = true;
+                }
+                Some(Find::Close) => self.finding = false,
+                _ => {}
+            }
+        }
+    }
+
+    fn bar(&mut self, st: &mut Stage) {
+        let mut tools = vec![
+            tool(icons::LEFT, "Previous (Page up)", Cmd::Step(-1)),
+            tool(icons::RIGHT, "Next (Page down)", Cmd::Step(1)),
+            Tool::Line,
+            tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
+        ];
+        if self.sheets.len() > 1 {
+            let items = self.sheets.iter().enumerate().map(|(i, s)| Item { on: i == self.now, ..item(' ', &s.0, "", Cmd::Sheet(i)) });
+            let text: String = self.sheets[self.now].0.chars().take(24).collect();
+            let width = st.pen.g.width(&text, SMALL) + 24.0;
+            tools.push(Tool::Words { text, width, name: "Sheet", cmd: Cmd::Menu(items.collect(), Rect::default()) });
+        }
+        tools.push(tool(icons::MORE, "More", Cmd::More(Rect::default())));
+        st.tools(tools);
+    }
+
+    fn press(&mut self, x: f32, y: f32, m: Mods, _clicks: u32) {
+        self.rest = 0.0;
+        match self.at(x, y) {
+            Some(c) => {
+                if !m.shift || self.cell.is_none() {
+                    self.cell = Some(c);
+                }
+                self.to = c;
+                self.picking = true;
+            }
+            None => self.cell = None,
+        }
+    }
+
+    fn drag(&mut self, x: f32, y: f32) {
+        if self.picking
+            && let Some(c) = self.at(x, y)
+        {
+            self.to = c;
+            self.look = true;
+        }
+    }
+
+    fn release(&mut self) {
+        self.picking = false;
+    }
+
+    fn wheel(&mut self, _x: f32, _y: f32, dx: f32, dy: f32, m: Mods, s: &Settings) -> Option<Cmd> {
+        if m.ctrl {
+            return Some(Cmd::SetText("text-size".into(), other_size(s, dy > 0.0)));
+        }
+        if m.shift || dx != 0.0 {
+            self.left -= if m.shift { dy * 90.0 } else { -dx * 90.0 };
+        } else {
+            self.rest -= dy as f64 * 3.0;
+        }
+        None
+    }
+
+    fn key(&mut self, key: u16, m: Mods) -> bool {
+        let last = (self.sheet().height().saturating_sub(1), self.widths.len().saturating_sub(1));
+        if self.cell.is_none() {
+            // Without a chosen cell the arrows only move the page, and left and right go to the next file.
+            match key {
+                0x26 => self.rest -= 2.0,
+                0x28 => self.rest += 2.0,
+                0x24 => (self.top, self.rest, self.left) = (0.0, 0.0, 0.0),
+                0x23 => (self.top, self.rest) = (self.most(), 0.0),
+                0x20 => self.rest += self.rows - 2.0,
+                0x41 if m.ctrl => (self.cell, self.to) = (Some((self.first(), 0)), last),
+                0x1b if self.finding => self.finding = false,
+                _ => return false,
+            }
+            return true;
+        }
+        let (r, c) = self.to;
+        let to = match key {
+            0x26 => (r.saturating_sub(1).max(self.first()), c),
+            0x28 | 0x0d => ((r + 1).min(last.0), c),
+            0x25 => (r, c.saturating_sub(1)),
+            0x27 => (r, (c + 1).min(last.1)),
+            0x24 => (if m.ctrl { self.first() } else { r }, 0),
+            0x23 => (if m.ctrl { last.0 } else { r }, last.1),
+            0x41 if m.ctrl => {
+                (self.cell, self.to) = (Some((self.first(), 0)), last);
+                return true;
+            }
+            0x1b if self.finding => {
+                self.finding = false;
+                return true;
+            }
+            0x1b => {
+                self.cell = None;
+                return true;
+            }
+            _ => return false,
+        };
+        if !m.shift {
+            self.cell = Some(to);
+        }
+        (self.to, self.look) = (to, true);
+        true
+    }
+
+    fn cmd(&mut self, c: &Cmd, _hwnd: HWND, s: &mut Settings) -> bool {
+        match c {
+            Cmd::Copy => {
+                let Some((rows, cols)) = self.picked() else { return false };
+                let mut out = String::new();
+                for i in rows {
+                    let row = self.sheet().row(i);
+                    let part: Vec<&str> = cols.clone().map(|c| row.get(c).map_or("", |s| s.as_str())).collect();
+                    out += &part.join("\t");
+                    out += "\r\n";
+                    if out.len() > 100 << 20 {
+                        break;
+                    }
+                }
+                crate::files::copy_text(out.trim_end_matches("\r\n"));
+                crate::app::post(|a| a.say("Copied"));
+            }
+            Cmd::Find => {
+                self.finding = true;
+                self.field.anchor = 0;
+                self.field.caret = self.field.text.len();
+                crate::app::post(|a| a.ui.focus = id("find"));
+            }
+            Cmd::FindNext(d) if !self.found.is_empty() => {
+                self.at = (self.at as i64 + *d as i64).rem_euclid(self.found.len() as i64) as usize;
+                self.go_to_found();
+            }
+            Cmd::Sheet(i) if *i < self.sheets.len() => {
+                self.now = *i;
+                (self.top, self.rest, self.left, self.cell) = (0.0, 0.0, 0.0, None);
+                self.found.clear();
+            }
+            Cmd::Zoom(z) => drop(s.set("text-size", &other_size(s, *z > 1.0))),
+            Cmd::Fit => drop(s.set("text-size", "14")),
+            _ => return false,
+        }
+        true
+    }
+
+    fn menu(&self) -> Vec<Item> {
+        let mut m = vec![item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find)];
+        if self.first() == 1 {
+            m.push(item(icons::CODE, "Show it as text", "", Cmd::AsText));
+        }
+        m
+    }
+
+    fn facts(&self) -> Vec<(String, String)> {
+        let n = crate::files::number_words;
+        vec![("Rows".into(), n(self.many() as u64)), ("Columns".into(), n(self.sheet().width() as u64))]
+    }
+
+    fn hides_bar(&self) -> bool {
+        false
+    }
+
+    fn as_any(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+}
+
+unsafe impl Send for GridView {}

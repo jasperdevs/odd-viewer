@@ -85,7 +85,8 @@ impl Font {
         Font { size, weight: 400, kind: FontKind::Icon }
     }
     pub const fn mono(size: f32) -> Font {
-        Font { size, weight: 400, kind: FontKind::Mono }
+        // The usual weight looks bold on a dark ground.
+        Font { size, weight: 350, kind: FontKind::Mono }
     }
 }
 
