@@ -13,7 +13,14 @@ use windows::core::*;
 pub const TITLE_BAR: f32 = 32.0;
 pub const BUTTON: f32 = 46.0;
 
+/// Only the tests set it: how large everything is, in percent.
+pub static TRY_SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
 pub fn scale(hwnd: HWND) -> f32 {
+    let v = TRY_SCALE.load(std::sync::atomic::Ordering::Relaxed);
+    if v != 0 {
+        return v as f32 / 100.0;
+    }
     unsafe { GetDpiForWindow(hwnd).max(96) as f32 / 96.0 }
 }
 

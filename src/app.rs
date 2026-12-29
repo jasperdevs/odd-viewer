@@ -642,7 +642,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn restyle(&mut self) {
+    pub fn restyle(&mut self) {
         let t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
         if t != self.t {

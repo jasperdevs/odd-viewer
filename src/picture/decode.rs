@@ -97,7 +97,11 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
     } else if data.starts_with(b"\0\0\0\x0cjP") || data.starts_with(b"\xff\x4f\xff\x51") {
         jpeg2000(&data)
     } else if data.get(4..8) == Some(b"ftyp") {
-        windows_way(path, true)
+        windows_way(path, true).or_else(|| {
+            let mut p = players_way(path)?;
+            p.turn = Turn { quarter: heif_turn(&data), mirror: false };
+            Some(p)
+        })
     } else if matches!(ext.as_str(), "svg" | "svgz") || is_svg(&data) {
         svg(&data, path)
     } else if data.starts_with(b"PK\x03\x04") {
@@ -391,6 +395,19 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
 }
 
 /// The player knows a hundred rare kinds more.
+/// The player turns a picture that is in one piece, but not one that is put together from tiles.
+fn heif_turn(data: &[u8]) -> u8 {
+    let head = &data[..data.len().min(1 << 16)];
+    let find = |what: &[u8]| memchr::memmem::find(head, what);
+    match (find(b"grid\0"), find(b"irot")) {
+        (Some(_), Some(at)) => match head.get(at + 4) {
+            Some(b) if b & 3 != 0 => 4 - (b & 3),
+            _ => 4,
+        },
+        _ => 4,
+    }
+}
+
 fn players_way(path: &Path) -> Option<Picture> {
     let (w, h, mut d) = crate::preview::still(path)?;
     d.chunks_exact_mut(4).for_each(|p| {

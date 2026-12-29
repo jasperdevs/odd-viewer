@@ -126,6 +126,10 @@ impl Test {
                     let f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
                     let _ = SetWindowPos(a.hwnd, None, 0, 0, px(n[0]), px(n[1]), f);
                 },
+                "scale" => {
+                    crate::window::TRY_SCALE.store(n[0] as u32, std::sync::atomic::Ordering::Relaxed);
+                    a.restyle();
+                }
                 "set" => {
                     let (k, v) = rest.split_once(' ').unwrap_or((rest, ""));
                     a.run(crate::view::Cmd::SetText(k.into(), v.into()));
