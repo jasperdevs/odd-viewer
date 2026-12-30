@@ -210,12 +210,10 @@ impl VideoView {
                 let file = job.file.clone();
                 self.now = self.player.now();
                 match self.made() {
-                    None => {
-                        // The player says a little later that it has them.
-                        if self.captions_read.elapsed().as_millis() > 1500 {
-                            self.captions_read = Instant::now();
-                            self.take_captions(&file, true);
-                        }
+                    // The player says a little later that it has them.
+                    None if self.captions_read.elapsed().as_millis() > 1500 => {
+                        self.captions_read = Instant::now();
+                        self.take_captions(&file, true);
                     }
                     Some(t) if t.on && self.captions_read.elapsed().as_millis() > 700 => {
                         self.captions_read = Instant::now();
