@@ -34,6 +34,7 @@
 
 ### Performance
 
+- OddViewer takes about 55 MB on the drive after Setup, and not 201. It opens files as quickly as before
 - OddViewer starts in about 45 ms, and not in 215
 - A video moves about 270 ms after you open it, and not after 460. Only the very first one takes longer
 - Nothing fades or slides any more, so everything is there at once. The buttons go the moment the mouse leaves. A setting brings the animations back

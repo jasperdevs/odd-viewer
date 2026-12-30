@@ -94,10 +94,12 @@ fn note(s: &str) {
 pub fn run() -> i32 {
     unsafe {
         use windows::Win32::System::Com::*;
+        // A program with windows has no terminal of its own, so it joins the one it was called from.
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let _ = windows::Win32::System::Console::SetConsoleOutputCP(65001);
     }
-    let words: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let words: Vec<String> = std::env::args_os().skip(2).map(|a| a.to_string_lossy().into_owned()).collect();
     match go(&words) {
         Ok(code) => code,
         Err(Wrong(why, of)) => {
@@ -309,16 +311,6 @@ fn files_of(words: &[String]) -> Result<Vec<PathBuf>, Wrong> {
     Ok(out)
 }
 
-fn window() -> PathBuf {
-    let own = std::env::current_exe().unwrap_or_default();
-    let beside = own.with_file_name("OddViewer.exe");
-    // This program is command\oddviewer.exe, and the window is one folder up.
-    match own.parent().and_then(|p| p.parent()).map(|p| p.join("OddViewer.exe")).filter(|p| p.exists()) {
-        Some(p) => p,
-        None => beside,
-    }
-}
-
 fn open(all: &[PathBuf]) -> Result<i32, Wrong> {
     let mut good = vec![];
     let mut code = 0;
@@ -332,7 +324,7 @@ fn open(all: &[PathBuf]) -> Result<i32, Wrong> {
         return Ok(1);
     }
     let first = if good.is_empty() { None } else { Some("--") };
-    if std::process::Command::new(window()).args(first).args(good).spawn().is_err() {
+    if std::process::Command::new(std::env::current_exe().unwrap_or_default()).args(first).args(good).spawn().is_err() {
         note("OddViewer.exe is not where it should be. Get it again from GitHub.");
         return Ok(1);
     }

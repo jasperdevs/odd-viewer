@@ -13,6 +13,8 @@ One program, one window, no web page inside. `src/main.rs` starts the window and
 | `captions.rs` | Makes captions from the speech, in a second OddViewer without a window. `whisper.cpp` and its model are fetched only when asked for |
 | `files.rs` | Which kind a file is, what lies beside it, and what Windows does with it |
 | `settings.rs`, `register.rs`, `update.rs` | What the person chose, what Windows is told, and new versions |
+| `shrink.rs` | Compresses what Setup installed, and removes the package it came from |
+| `terminal.rs`, `command.rs` | The command `oddviewer`. The second one is tiny and only calls the first |
 | `testing.rs` | Plays a script on the window, for tests and pictures |
 
 ## Why it is quick

@@ -19,6 +19,7 @@ mod picture;
 mod preview;
 mod register;
 mod settings;
+mod shrink;
 mod table;
 mod tabs;
 pub mod tags;

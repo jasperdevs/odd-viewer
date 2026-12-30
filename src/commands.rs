@@ -5,10 +5,13 @@ use std::time::Instant;
 
 pub fn run() -> Option<i32> {
     let started = Instant::now();
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--terminal") {
+        return Some(crate::terminal::run());
+    }
     if crate::update::called_by_setup() {
         return None;
     }
-    if let Some(code) = crate::captions::called() {
+    if let Some(code) = crate::captions::called().or_else(crate::shrink::called) {
         return Some(code);
     }
     let mut args = std::env::args_os().skip(1);

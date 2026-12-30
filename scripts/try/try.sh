@@ -31,6 +31,11 @@ taskkill //F //IM OddViewer.exe > /dev/null 2>&1; sleep 1
 echo "== Update it"
 "$home/Update.exe" --silent apply --norestart --package "$(cygpath -w "$new/OddViewer-Update-$version-win-x64-full.nupkg")"
 check "it is the new version" is_version "$version"
+small() { for _ in $(seq 60); do ls "$home"/packages/*-full.nupkg > /dev/null 2>&1 || return 0; sleep 1; done; return 1; }
+check "the package is gone" small
+sleep 5
+size=$(du -sm "$home" | cut -f1); echo "$size MB on the drive"
+check "it is small" test "$size" -lt 80
 
 echo "== Open files"
 cp site/public/assets/site/photos-still.webp picture.webp

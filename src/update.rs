@@ -78,11 +78,13 @@ pub fn called_by_setup() -> bool {
             .set_auto_apply_on_startup(false)
             .on_after_install_fast_callback(|_| {
                 crate::register::add();
+                crate::shrink::later();
             })
             .on_after_update_fast_callback(|_| {
                 if crate::register::is_there() {
                     crate::register::add();
                 }
+                crate::shrink::later();
             })
             .on_before_uninstall_fast_callback(|_| crate::register::remove())
             .run();
