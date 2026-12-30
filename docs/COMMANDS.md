@@ -123,6 +123,7 @@ Names and what they can be:
   remember      yes, no
   repeat        yes, no
   subtitles     yes, no
+  lyrics        yes, no
   hardware      yes, no
   volume        0 to 100
   wrap          yes, no

@@ -248,6 +248,7 @@ const ROWS: &[Row] = &[
     ),
     row(2, "Playing", icons::REPEAT, "Loop", "Start again at the end.", Switch("repeat")),
     row(2, "Playing", icons::CAPTIONS, "Subtitles", "Show them when a video has some.", Switch("subtitles")),
+    row(2, "Playing", icons::LYRICS, "Lyrics", "Songs open with their words.", Switch("lyrics")),
     row(
         2,
         "Control",

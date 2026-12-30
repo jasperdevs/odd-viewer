@@ -55,6 +55,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | Go on where you stopped | Long videos start where you left them. | `remember` |
 | Loop | Start again at the end. | `repeat` |
 | Subtitles | Show them when a video has some. | `subtitles` |
+| Lyrics | Songs open with their words. | `lyrics` |
 | Left and right keys | What they do in a video. | `video-arrows` |
 | Use the graphics card | Turn this off if videos look broken. | `hardware` |
 | Text size | Also for documents and tables. | `text-size` |

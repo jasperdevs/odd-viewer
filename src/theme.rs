@@ -41,7 +41,7 @@ impl Color {
         let f = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
         0.2126 * f(self.r) + 0.7152 * f(self.g) + 0.0722 * f(self.b)
     }
-    fn contrast(self, with: Color) -> f32 {
+    pub fn contrast(self, with: Color) -> f32 {
         let (a, b) = (self.light(), with.light());
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }

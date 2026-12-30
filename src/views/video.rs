@@ -98,7 +98,7 @@ impl VideoView {
             captions: None,
             captions_read: Instant::now(),
             looked: false,
-            music: (kind == Kind::Audio).then(|| Music::new(path)),
+            music: (kind == Kind::Audio).then(|| Music::new(path, sound.is_none())),
             asked: None,
             clicked: false,
             fast: None,
@@ -197,7 +197,7 @@ impl VideoView {
 
     fn wish(&self) -> crate::captions::Wish {
         let track = self.now.tracks.iter().find(|t| t.kind == "audio" && t.on).map(|t| t.id);
-        crate::captions::Wish { track, language: None }
+        crate::captions::Wish { track, language: None, song: self.music.is_some() }
     }
 
     fn made(&self) -> Option<crate::mpv::Track> {
@@ -216,6 +216,13 @@ impl VideoView {
         if !crate::captions::missing().is_empty() {
             return crate::app::post(|a| a.ask_for_captions());
         }
+        match self.listen() {
+            Ok(()) => self.tell("Listening. The first words come in a few seconds".into()),
+            Err(why) => self.tell(why),
+        }
+    }
+
+    fn listen(&mut self) -> Result<(), String> {
         let number = self.number;
         let news = move |n| {
             crate::app::post(move |a| {
@@ -227,13 +234,51 @@ impl VideoView {
                 }
             });
         };
-        match crate::captions::start(&self.path, self.time(), &wish, news) {
-            Ok(job) => {
-                self.captions = Some((job, 0.0));
-                self.tell("Listening. The first words come in a few seconds".into());
-            }
-            Err(why) => self.tell(why),
+        let job = crate::captions::start(&self.path, self.time(), &self.wish(), news)?;
+        self.captions = Some((job, 0.0));
+        Ok(())
+    }
+
+    /// The words of this song. The ones it brings along come first, then what was heard before, and then it listens.
+    pub fn begin_lyrics(&mut self, ask: bool) {
+        let wish = self.wish();
+        let Some(m) = &mut self.music else { return };
+        if m.lyrics.exact || m.lyrics.done || self.captions.is_some() || !m.sings {
+            return;
         }
+        if let Some(p) = crate::captions::kept(&self.path, &wish) {
+            m.lyrics.finish(crate::captions::read(&p));
+        } else if !crate::captions::missing().is_empty() {
+            m.words = "Lyrics need the parts for captions. Press C twice to get them".into();
+            if ask {
+                crate::app::post(|a| a.ask_for_captions());
+            }
+        } else if let Err(why) = self.listen()
+            && let Some(m) = &mut self.music
+        {
+            m.words = why;
+        }
+    }
+
+    fn hear_song(&mut self, n: crate::captions::News) {
+        use crate::captions::News::*;
+        let (Some(m), Some((_, done))) = (&mut self.music, &mut self.captions) else { return };
+        match n {
+            Heard(s) => *done = s,
+            Line(l) => m.lyrics.add(l),
+            Done(p) => {
+                m.lyrics.finish(crate::captions::read(&p));
+                self.captions = None;
+            }
+            Failed(why) => {
+                m.words = why;
+                self.captions = None;
+            }
+        }
+    }
+
+    pub fn waits_for_cover(&mut self) -> bool {
+        self.music.as_mut().is_some_and(|m| m.waits())
     }
 
     fn take_captions(&mut self, p: &Path, show: bool) {
@@ -247,6 +292,9 @@ impl VideoView {
     }
 
     fn hear(&mut self, n: crate::captions::News) {
+        if self.music.is_some() {
+            return self.hear_song(n);
+        }
         use crate::captions::News::*;
         let Some((job, done)) = &mut self.captions else { return };
         match n {
@@ -371,7 +419,14 @@ impl VideoView {
     /// A song has a look of its own, for all kinds of files with only sound in them.
     fn paint_music(&mut self, st: &mut Stage) {
         let Some(mut music) = self.music.take() else { return };
+        if st.s.yes("lyrics") && !self.looked && self.of_kind("audio").iter().any(|t| t.on) && !music.waits() {
+            self.looked = true;
+            self.music = Some(music);
+            self.begin_lyrics(false);
+            music = self.music.take().unwrap();
+        }
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        music.fill(&mut self.now, &name);
         let title = if self.now.title.is_empty() || self.now.title == *name || self.path_is_other() {
             self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
         } else {
@@ -379,7 +434,8 @@ impl VideoView {
         };
         let (t, long) = (self.time().min(self.now.length), self.now.length.max(0.001));
         let (now, playing) = (self.now.clone(), self.seems_playing());
-        let moved = music.draw(st, &now, &title, t, playing, self.speeds());
+        let heard = self.captions.as_ref().map(|c| c.1 / long);
+        let moved = music.draw(st, &now, &title, t, playing, self.speeds(), heard);
         self.follow(st, moved.line, t, long);
         if let Some(v) = moved.volume {
             self.player.set("mute", false);
@@ -387,6 +443,13 @@ impl VideoView {
             st.pen.ui.again = true;
         }
         self.music = Some(music);
+        if let Some(to) = moved.jump {
+            self.jump(to, true);
+            if self.now.ended {
+                self.player.set("pause", false);
+            }
+            st.pen.ui.again = true;
+        }
     }
 
     fn speeds(&self) -> Vec<Item> {
@@ -634,6 +697,9 @@ impl View for VideoView {
             self.apply_zoom();
             return None;
         }
+        if self.music.as_mut().is_some_and(|m| m.scroll(x, y, dy)) {
+            return None;
+        }
         Some(Cmd::Volume(dy * 5.0))
     }
 
@@ -688,6 +754,15 @@ impl View for VideoView {
                 self.tell(speed(v));
             }
             Cmd::Sound(i) => self.player.set_text("aid", &i.to_string()),
+            Cmd::Subtitle(-1) | Cmd::Captions if self.is_music() => {
+                let on = !s.yes("lyrics");
+                s.set("lyrics", if on { "yes" } else { "no" });
+                if on {
+                    self.begin_lyrics(true);
+                } else {
+                    self.captions = None;
+                }
+            }
             Cmd::Subtitle(-1) => {
                 let subs = self.of_kind("sub");
                 if subs.is_empty() && self.captions.is_none() && self.kind == Kind::Video {
@@ -817,8 +892,13 @@ impl View for VideoView {
     }
 
     fn moves(&self) -> Option<f64> {
-        if self.shown.is_some() || self.wanted.is_some() || self.music.as_ref().is_some_and(|m| m.waits()) {
+        if self.shown.is_some() || self.wanted.is_some() || self.music.as_ref().is_some_and(|m| m.looks()) {
             return Some(0.05);
+        }
+        if let Some(m) = &self.music
+            && let Some(soon) = m.moves(self.playing())
+        {
+            return Some(soon);
         }
         // Only as often as the line really moves.
         (self.playing() && self.now.length > 0.0)

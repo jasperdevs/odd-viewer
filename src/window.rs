@@ -93,26 +93,59 @@ pub fn inside_for(shape: crate::view::Shape, own: (f32, f32), most: (f32, f32), 
     ((w * k).round().max(least.0) as i32, (h * k).round().max(least.1) as i32)
 }
 
-/// Makes the window as large as the picture, around the middle of `own`, the place the person gave it.
-pub fn take_shape(hwnd: HWND, shape: crate::view::Shape, own: RECT) {
+/// How large the inside is when nobody has chosen a size: as large as the picture is, as long as the screen has room.
+pub fn natural(shape: crate::view::Shape, screen: (f32, f32), s: f32) -> (i32, i32) {
+    let (w, h) = (shape.w.max(1.0), shape.h.max(1.0));
+    let fits = |part: f32| (screen.0 * part / w).min(screen.1 * part / h);
+    // A tiny video would be hard to watch.
+    let k = if shape.grows { fits(0.45).max(1.0) } else { 1.0 };
+    let k = k.min(fits(0.8));
+    ((w * k).round().max(LEAST.0 * s) as i32, (h * k).round().max(LEAST.1 * s) as i32)
+}
+
+/// How large a window is made.
+pub enum Size {
+    /// Like the picture, with about as much room as in a window that somebody made this large.
+    Like(crate::view::Shape, RECT),
+    Natural(crate::view::Shape),
+    /// This large on the outside.
+    Chosen(RECT),
+    /// In units of the design, for a file that has no size of its own.
+    Usual((f32, f32)),
+}
+
+/// Makes the window this large around the middle of `around`. Says where it is now.
+pub fn fit(hwnd: HWND, size: Size, around: RECT) -> RECT {
     let now = outer(hwnd);
     let (cw, ch) = client(hwnd);
     let edge = (now.right - now.left - cw as i32, now.bottom - now.top - ch as i32);
     unsafe {
         let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromRect(&own, MONITOR_DEFAULTTONEAREST), &mut m);
+        let _ = GetMonitorInfoW(MonitorFromRect(&around, MONITOR_DEFAULTTONEAREST), &mut m);
         let r = m.rcWork;
-        let most = ((r.right - r.left) as f32 * 0.94, (r.bottom - r.top) as f32 * 0.94);
-        let inside = ((own.right - own.left - edge.0) as f32, (own.bottom - own.top - edge.1) as f32);
-        let (w, h) = inside_for(shape, inside, most, scale(hwnd));
-        let (w, h) = (w + edge.0, h + edge.1);
-        let x = ((own.left + own.right - w) / 2).min(r.right - w).max(r.left - edge.0 / 2);
-        let y = ((own.top + own.bottom - h) / 2).min(r.bottom - h).max(r.top);
+        let screen = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let s = scale(hwnd);
+        let (w, h) = match size {
+            Size::Like(shape, own) => {
+                let inside = ((own.right - own.left - edge.0) as f32, (own.bottom - own.top - edge.1) as f32);
+                let (w, h) = inside_for(shape, inside, (screen.0 * 0.94, screen.1 * 0.94), s);
+                (w + edge.0, h + edge.1)
+            }
+            Size::Natural(shape) => {
+                let (w, h) = natural(shape, screen, s);
+                (w + edge.0, h + edge.1)
+            }
+            Size::Chosen(own) => (own.right - own.left, own.bottom - own.top),
+            Size::Usual((w, h)) => ((w * s).min(screen.0 * 0.9) as i32, (h * s).min(screen.1 * 0.88) as i32),
+        };
+        let x = ((around.left + around.right - w) / 2).min(r.right - w).max(r.left - edge.0 / 2);
+        let y = ((around.top + around.bottom - h) / 2).min(r.bottom - h).max(r.top);
         let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
         if to != now {
             let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
     }
+    outer(hwnd)
 }
 
 /// While you pull at an edge, the window keeps the shape of the picture.
@@ -259,8 +292,8 @@ impl Full {
         }
     }
 
-    /// `own` is where the person put it, if it has the shape of a picture at the moment.
-    pub fn placement(&self, hwnd: HWND, own: Option<RECT>) -> Place {
+    /// Where it is when it is neither maximized nor full.
+    pub fn placement(&self, hwnd: HWND) -> Place {
         let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if self.on.get() {
             p = self.before.get();
@@ -269,19 +302,13 @@ impl Full {
                 let _ = GetWindowPlacement(hwnd, &mut p);
             }
         }
-        let mut r = p.rcNormalPosition;
-        if let Some(own) = own.filter(|_| !self.on.get() && is_free(hwnd)) {
-            // The two are not counted from the same corner when the taskbar is at the top or left.
-            let now = outer(hwnd);
-            let (dx, dy) = (r.left - now.left, r.top - now.top);
-            r = RECT { left: own.left + dx, top: own.top + dy, right: own.right + dx, bottom: own.bottom + dy };
-        }
+        let r = p.rcNormalPosition;
         let max = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
         Place { r, max, full: self.on.get(), area: 0.0 }
     }
 }
 
-/// Where a window was, and how.
+/// How a window for one kind of file was left. `r` is empty when nobody ever chose its size.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Place {
     pub r: RECT,
@@ -298,7 +325,8 @@ impl Place {
         let (x, y, w, h, how) = (x as i32, y as i32, w as i32, h as i32, how as i32);
         let r = RECT { left: x, top: y, right: x.saturating_add(w), bottom: y.saturating_add(h) };
         let area = more.first().map_or(0.0, |a| *a as f32);
-        (w > 200 && h > 150).then_some(Place { r, max: how & 1 == 1, full: how & 2 == 2, area })
+        let r = if w > 200 && h > 150 { r } else { RECT::default() };
+        Some(Place { r, max: how & 1 == 1, full: how & 2 == 2, area })
     }
 
     pub fn write(&self) -> String {
@@ -307,42 +335,19 @@ impl Place {
         format!("{} {} {} {} {how} {}", r.left, r.top, r.right - r.left, r.bottom - r.top, self.area)
     }
 
-    /// What is kept when the window closes. `sized` says that the person made it another size.
-    pub fn after(self, now: Place, sized: bool, grown: bool) -> Place {
-        if sized {
-            return now;
-        }
-        // It was only larger for this one large file. The next one gets the size that was chosen.
-        let r = if grown { self.r } else { now.r };
-        let area = if grown { self.area } else { self.area.max(now.area) };
-        Place { r, area, ..now }
-    }
-}
-
-/// So much larger that the size chosen for another one says nothing about it. From 480 to 1080 lines it is.
-pub fn much_larger(area: f32, before: f32) -> bool {
-    before > 0.0 && area > before * 4.1
-}
-
-/// The place a window gets that was never moved, if that is larger.
-pub fn roomy(now: RECT) -> RECT {
-    unsafe {
-        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromRect(&now, MONITOR_DEFAULTTONEAREST), &mut m);
-        let r = m.rcWork;
-        let (w, h) = ((r.right - r.left) * 66 / 100, (r.bottom - r.top) * 74 / 100);
-        if (w as i64 * h as i64) <= (now.right - now.left) as i64 * (now.bottom - now.top) as i64 {
-            return now;
-        }
-        let (x, y) = ((now.left + now.right - w) / 2, (now.top + now.bottom - h) / 2);
-        RECT { left: x, top: y, right: x + w, bottom: y + h }
+    /// The size that was chosen, if it says something about a picture this large. One that is much larger or much
+    /// smaller gets its own.
+    pub fn chosen(&self, area: f32) -> Option<RECT> {
+        let near = self.area <= 0.0 || area <= 0.0 || (area < self.area * 4.1 && self.area < area * 4.1);
+        (near && self.r.right > self.r.left).then_some(self.r)
     }
 }
 
 /// Puts it where it was. If that screen is gone, in the middle of the one with the pointer.
 pub fn put_back(hwnd: HWND, saved: Option<Place>) -> SHOW_WINDOW_CMD {
     unsafe {
-        if let Some(Place { r, max, .. }) = saved {
+        let max = saved.is_some_and(|p| p.max);
+        if let Some(r) = saved.and_then(|p| p.chosen(0.0)) {
             let m = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
             if !m.is_invalid() {
                 let p = WINDOWPLACEMENT {
@@ -356,7 +361,7 @@ pub fn put_back(hwnd: HWND, saved: Option<Place>) -> SHOW_WINDOW_CMD {
             }
         }
         middle(hwnd, None);
-        SW_SHOWNORMAL
+        if max { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL }
     }
 }
 
@@ -432,18 +437,30 @@ mod tests {
         // As the first version wrote it.
         assert_eq!(Place::read("10 20 800 600 1").map(|p| (p.max, p.full, p.area)), Some((true, false, 0.0)));
         assert_eq!(Place::read(""), None);
-        assert_eq!(Place::read("0 0 10 10 0"), None);
+        assert_eq!(Place::read("0 0 0 0 1").map(|p| (p.max, p.chosen(5.0))), Some((true, None)));
     }
 
     #[test]
-    fn one_large_file_does_not_change_the_size_that_was_chosen() {
-        let of = |w, area| Place { r: RECT { left: 0, top: 0, right: w, bottom: 400 }, area, ..Default::default() };
-        let (small, large) = (640.0 * 480.0, 3840.0 * 2160.0);
-        assert!(much_larger(large, small) && !much_larger(large, 1920.0 * 1080.0) && !much_larger(large, 0.0));
-        assert_eq!(of(500, small).after(of(1300, large), false, true), of(500, small));
-        assert_eq!(of(500, small).after(of(1300, large), true, true), of(1300, large));
-        // What was watched at that size and not changed was fine too.
-        assert_eq!(of(500, small).after(of(510, small * 2.0), false, false), of(510, small * 2.0));
+    fn a_chosen_size_is_for_pictures_about_as_large() {
+        let r = RECT { left: 0, top: 0, right: 500, bottom: 400 };
+        let p = Place { r, area: 1920.0 * 1080.0, ..Default::default() };
+        assert_eq!(p.chosen(1280.0 * 720.0), Some(r));
+        assert_eq!(p.chosen(3840.0 * 2160.0), Some(r));
+        assert_eq!((p.chosen(320.0 * 240.0), p.chosen(8000.0 * 6000.0)), (None, None));
+        assert_eq!(Place { area: 0.0, ..p }.chosen(9.0), Some(r));
+    }
+
+    #[test]
+    fn a_window_is_as_large_as_what_is_in_it() {
+        let of = |w, h, grows| natural(Shape { w, h, grows }, (2560.0, 1440.0), 1.0);
+        assert_eq!(of(1280.0, 720.0, true), (1280, 720));
+        assert_eq!(of(800.0, 600.0, false), (800, 600));
+        // Never over the edges of the screen, and a tall one neither.
+        assert_eq!(of(3840.0, 2160.0, true), (2048, 1152));
+        assert_eq!(of(3000.0, 4000.0, false), (864, 1152));
+        // A tiny video is made larger, and a tiny picture is not.
+        assert_eq!(of(320.0, 180.0, true), (1152, 648));
+        assert_eq!(of(32.0, 32.0, false), (420, 300));
     }
 
     #[test]

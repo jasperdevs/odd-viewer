@@ -26,6 +26,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("remember", "yes", &["yes", "no"]),
     ("repeat", "no", &["yes", "no"]),
     ("subtitles", "yes", &["yes", "no"]),
+    ("lyrics", "no", &["yes", "no"]),
     ("hardware", "yes", &["yes", "no"]),
     ("volume", "100", &[]),
     ("wrap", "yes", &["yes", "no"]),
@@ -33,14 +34,15 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("text-size", "14", &["10", "12", "14", "16", "18", "20", "24", "28", "32", "40", "48"]),
     ("welcomed", "no", &["yes", "no"]),
     ("window", "", &[]),
-    ("place-picture", "", &[]),
-    ("place-video", "", &[]),
-    ("place-sound", "", &[]),
+    ("size-picture", "", &[]),
+    ("size-video", "", &[]),
+    ("size-sound", "", &[]),
+    ("size-page", "", &[]),
 ];
 
 /// What the app remembers by itself. Nobody sets it by hand.
 pub fn is_quiet(name: &str) -> bool {
-    matches!(name, "window" | "welcomed") || name.starts_with("place-")
+    matches!(name, "window" | "welcomed") || name.starts_with("size-")
 }
 
 #[derive(Default)]

@@ -16,9 +16,10 @@
 - Captions for a video that has none: press C. They are made on your PC from the sound, in 99 languages, while you watch
 - Edit web pages, Markdown, and CSV tables too: press E, and you write at the place you were reading. Esc brings the finished page back
 - A click outside closes the window. Not in full screen, or when something is not saved. A setting turns it off
-- The window opens as you left it the last time, for photos, videos, songs, and all else on its own: the same size, maximized, or full screen. Only a video or photo much larger than the ones before gets a larger window
+- Photos and videos open as large as they are, songs in a small player, and documents as a page. When you make the window another size, the next file of that kind takes it over, and also when you left it maximized or in full screen
 - The window stays on top of all others. Ctrl+T or a setting turns that off
 - Songs have a look of their own: a large cover, and under it or beside it the name, the time that is left, and large buttons
+- Lyrics: press C in a song. They move along with the voice, and a click on a line goes there. They come from the song or an .lrc file beside it. If there are none, they are made on your PC from the sound
 - Hold Space or the mouse on a video, and it plays twice as fast until you let go. The sign for it goes at the same moment
 - Ctrl and the wheel zoom into a video where the mouse is
 - Text can be as large as 48

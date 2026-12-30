@@ -178,6 +178,8 @@ pub struct Wish {
     pub track: Option<i64>,
     /// Two letters like "de". None finds it out from the sound.
     pub language: Option<String>,
+    /// Somebody sings. That is harder to find, and the lines are shorter.
+    pub song: bool,
 }
 
 /// Captions in the making. They stop when this is dropped.
@@ -203,7 +205,8 @@ fn name(file: &Path, wish: &Wish) -> Option<String> {
     let m = std::fs::metadata(file).ok()?;
     let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let path = std::path::absolute(file).ok()?.to_string_lossy().to_lowercase();
-    let all = format!("{path}|{}|{time}|{}", m.len(), wish.track.unwrap_or(0));
+    let song = if wish.song { "|song" } else { "" };
+    let all = format!("{path}|{}|{time}|{}{song}", m.len(), wish.track.unwrap_or(0));
     Some(format!("{:x}", Sha256::digest(all))[..24].to_string())
 }
 
@@ -229,13 +232,14 @@ pub fn start(file: &Path, from: f64, wish: &Wish, tell: impl Fn(News) + Send + '
     sweep(&made, ".now.srt");
     sweep(&std::env::temp_dir(), "oddviewer-sound-");
     write_all(&growing, &[]).map_err(|e| e.to_string())?;
-    let words: [OsString; 6] = [
+    let words: [OsString; 7] = [
         folder().into(),
         std::path::absolute(file).map_err(|e| e.to_string())?.into(),
         format!("{:.3}", from.max(0.0)).into(),
         wish.track.map_or("auto".into(), |t| t.to_string()).into(),
         wish.language.clone().unwrap_or("auto".into()).into(),
         sound.clone().into(),
+        if wish.song { "song" } else { "speech" }.into(),
     ];
     // Not in the way of the video, and without a black window.
     const BELOW_NORMAL: u32 = 0x4000;
@@ -352,6 +356,21 @@ pub fn srt(lines: &[Line]) -> String {
     lines.iter().enumerate().map(one).collect()
 }
 
+/// The lines of a file that was made here.
+pub fn read(file: &Path) -> Vec<Line> {
+    let time = |s: &str| {
+        let n: Vec<f64> = s.trim().split([':', ',']).filter_map(|n| n.parse().ok()).collect();
+        (n.len() == 4).then(|| n[0] * 3600.0 + n[1] * 60.0 + n[2] + n[3] / 1000.0)
+    };
+    let all = std::fs::read_to_string(file).unwrap_or_default();
+    let one = |b: &str| {
+        let mut l = b.lines().skip(1);
+        let (from, to) = l.next()?.split_once("-->")?;
+        Some(Line { from: time(from)?, to: time(to)?, text: l.collect::<Vec<_>>().join(" ") })
+    };
+    all.split("\n\n").filter_map(one).collect()
+}
+
 // The second program
 
 const CALL: &str = "--captions";
@@ -384,9 +403,16 @@ fn work(words: &[OsString]) -> i32 {
 }
 
 fn hear(words: &[OsString]) -> Result<(), String> {
-    let [folder, file, from, track, language, sound] = words else { return Err("Wrong call.".into()) };
+    let [folder, file, from, track, language, sound, what] = words else { return Err("Wrong call.".into()) };
     let (track, from) = (track.to_string_lossy(), from.to_string_lossy().parse::<f64>().unwrap_or(0.0));
     let mut w = Whisper::new(Path::new(folder), &language.to_string_lossy())?;
+    if what == "song" {
+        // A voice over music is less clear, and a chorus says the same again and again.
+        w.vad.params.threshold = 0.25;
+        w.vad.params.speech_pad_ms = 200;
+        w.to.last = vec![String::new(); 5];
+        w.to.most = 44;
+    }
     let mut heard = 0.0;
     let mut one = |from: f64, to: Option<f64>, quick: bool| -> Result<(), String> {
         let mut s = Sound::open(Path::new(file), Path::new(sound), &track, from, to)?;
@@ -695,7 +721,9 @@ struct Saying {
     count: unsafe extern "C" fn(Ctx) -> c_int,
     /// Where the part starts that is being heard, and where it ends.
     at: (f64, f64),
-    last: [String; 2],
+    last: Vec<String>,
+    /// How many letters a line may have.
+    most: usize,
 }
 
 unsafe extern "C" fn silent(_: c_int, _: *const c_char, _: *mut c_void) {}
@@ -710,10 +738,10 @@ unsafe extern "C" fn new_lines(ctx: Ctx, _: *mut c_void, new: c_int, s: *mut c_v
         if text.is_empty() || s.last.iter().all(|l| *l == text) {
             continue;
         }
-        s.last.swap(0, 1);
-        s.last[1] = text.clone();
+        s.last.remove(0);
+        s.last.push(text.clone());
         let time = |t: i64| (s.at.0 + t as f64 / 100.0).min(s.at.1);
-        for l in short(Line { from: time(t0), to: time(t1).max(time(t0) + 0.3), text }) {
+        for l in short(Line { from: time(t0), to: time(t1).max(time(t0) + 0.3), text }, s.most) {
             say(&format!("line\t{:.3}\t{:.3}\t{}", l.from, l.to, l.text));
         }
     }
@@ -782,7 +810,8 @@ impl Whisper {
                 text: function(w, c"whisper_full_get_segment_text")?,
                 count: function(w, c"whisper_full_n_segments")?,
                 at: (0.0, 0.0),
-                last: Default::default(),
+                last: vec![String::new(); 2],
+                most: 84,
             });
             Ok(Whisper {
                 full: function(w, c"whisper_full")?,
@@ -878,14 +907,13 @@ fn clean(text: &str) -> String {
 }
 
 /// Cuts a long line into ones that can be read, best after a sentence. Each gets time for its share of the letters.
-fn short(l: Line) -> Vec<Line> {
-    const MOST: usize = 84;
+fn short(l: Line, most: usize) -> Vec<Line> {
     // Signs of Chinese, Japanese, and Korean are twice as wide, and many have no spaces between them.
     let wide = |c: char| {
         if matches!(c as u32, 0x1100..0x1200 | 0x2e80..0xd7b0 | 0xf900..0xfb00 | 0xff00..0xff61) { 2 } else { 1 }
     };
     let all: usize = l.text.chars().map(wide).sum();
-    let count = all.div_ceil(MOST);
+    let count = all.div_ceil(most);
     if count < 2 {
         return vec![l];
     }
@@ -923,8 +951,8 @@ mod tests {
     #[test]
     #[ignore]
     fn second_program() {
-        let words: Vec<OsString> = (0..6).map_while(|i| std::env::var_os(format!("{CALL}{i}"))).collect();
-        if words.len() == 6 {
+        let words: Vec<OsString> = (0..7).map_while(|i| std::env::var_os(format!("{CALL}{i}"))).collect();
+        if words.len() == 7 {
             println!();
             std::process::exit(work(&words));
         }
@@ -939,6 +967,7 @@ mod tests {
         let lines = listen(said.as_bytes(), &d.join("a.srt"), &|_| {}).unwrap();
         assert_eq!(lines, [l(1.5, 2.0, "a\tc"), l(9.0, 10.0, "b")]);
         assert_eq!(std::fs::read_to_string(d.join("a.srt")).unwrap(), srt(&lines));
+        assert_eq!(read(&d.join("a.srt")), lines);
         assert!(listen("line\t1\t2\ta\n".as_bytes(), &d.join("a.srt"), &|_| {}).is_err());
         assert_eq!(listen("failed\tno\n".as_bytes(), &d.join("a.srt"), &|_| {}).unwrap_err(), "no");
     }
@@ -953,12 +982,12 @@ mod tests {
     #[test]
     fn long_lines() {
         let text = "One two three four five, six seven eight nine ten. ".repeat(5);
-        let l = short(Line { from: 10.0, to: 30.0, text: text.trim().into() });
+        let l = short(Line { from: 10.0, to: 30.0, text: text.trim().into() }, 84);
         assert!(l.len() > 2 && l.iter().all(|l| l.text.len() < 95 && l.to > l.from), "{l:?}");
         assert!(l[0].from == 10.0 && l.last().unwrap().to == 30.0 && l.windows(2).all(|w| w[0].to == w[1].from));
         assert_eq!(l.iter().map(|l| &l.text[..]).collect::<Vec<_>>().join(" "), text.trim());
-        assert!(short(Line { from: 0.0, to: 9.0, text: "日本語".repeat(40) }).len() > 2);
-        assert_eq!(short(Line { from: 0.0, to: 1.0, text: "a".into() }).len(), 1);
+        assert!(short(Line { from: 0.0, to: 9.0, text: "日本語".repeat(40) }, 84).len() > 2);
+        assert_eq!(short(Line { from: 0.0, to: 1.0, text: "a".into() }, 84).len(), 1);
     }
 
     #[test]

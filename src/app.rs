@@ -237,13 +237,9 @@ pub struct App {
     /// Where a window for this kind of file was the last time, and the name it is kept under.
     place: Option<window::Place>,
     room: &'static str,
-    /// Where it was put at the start.
-    began: RECT,
-    /// It was made larger by itself, for a file much larger than the ones before.
-    grown: bool,
+    /// Where it was put, and the area of the picture it was made for. Another size now means that somebody chose it.
+    set: Option<(RECT, f32)>,
     shape: Option<Shape>,
-    /// Where the person put the window, and where it is since it took the shape of a picture.
-    own: Option<(RECT, RECT)>,
     /// A key is held down: the window keeps still until it is let go.
     held: bool,
     was_max: bool,
@@ -354,9 +350,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         crate::testing::step("window made", started);
         // Each kind of file has its own size, and comes back as it was left: large, full, or neither.
         let room = room_of(early);
-        let place = window::Place::read(s.text(room)).or_else(|| window::Place::read(s.text("window")));
+        let place = window::Place::read(s.text(room));
         let show = window::put_back(hwnd, place);
-        let began = window::outer(hwnd);
         let full = window::Full::new();
         if path.is_some() && place.is_some_and(|p| p.full) {
             full.set(hwnd, true);
@@ -439,14 +434,12 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             video_size: None,
             shape_due: false,
             shape: None,
-            own: None,
             held: false,
             frame_mouse: (0, 0),
             was_max: show == SW_SHOWMAXIMIZED,
             place,
             room,
-            began,
-            grown: false,
+            set: None,
         };
         crate::testing::step("parts", started);
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -467,7 +460,10 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         // No empty window: it comes with its first picture, or after a moment without it.
         let until = Instant::now() + Duration::from_millis(350);
         turn_messages(|a| {
-            let unknown = a.view.as_ref().is_none_or(|v| v.shape().is_some_and(|s| s.w == 0.0));
+            let unknown = a.view.as_mut().is_none_or(|v| {
+                v.shape().is_some_and(|s| s.w == 0.0)
+                    || v.as_any().downcast_mut::<VideoView>().is_some_and(|v| v.waits_for_cover())
+            });
             let wait = (a.path.is_some() && unknown && Instant::now() < until) || views::settings::welcoming();
             if !wait && !a.shown {
                 a.shown = true;
@@ -507,10 +503,11 @@ fn with<T>(what: impl FnOnce(&mut App) -> T) -> Option<T> {
 /// The setting that keeps the place of a window for this kind of file.
 fn room_of(kind: Option<Kind>) -> &'static str {
     match kind {
-        Some(Kind::Picture) => "place-picture",
-        Some(Kind::Video) => "place-video",
-        Some(Kind::Audio) => "place-sound",
-        _ => "window",
+        Some(Kind::Picture) => "size-picture",
+        Some(Kind::Video) => "size-video",
+        Some(Kind::Audio) => "size-sound",
+        Some(_) => "size-page",
+        None => "window",
     }
 }
 
@@ -644,7 +641,7 @@ impl App {
                     return done;
                 }
                 WM_SIZING if !window::mods().shift => {
-                    if let Some(s) = self.own.and_then(|_| self.fits()) {
+                    if let Some(s) = self.set.and_then(|_| self.fits()) {
                         window::keep_shape(self.hwnd, w.0 as u32, &mut *(l.0 as *mut RECT), s);
                         return Some(LRESULT(1));
                     }
@@ -1857,7 +1854,7 @@ impl App {
         self.question = Some(Question {
             title: "Get what captions need?".into(),
             text: format!(
-                "OddViewer can write down what is said in a video. It happens on this PC, and nothing is sent. It needs \
+                "OddViewer can write down what is said in a video or sung in a song. It happens on this PC, and nothing is sent. It needs \
                  {mb} MB from GitHub and Hugging Face, one time."
             ),
             button: "Download",
@@ -1888,7 +1885,12 @@ impl App {
             *GETTING.lock().unwrap() = None;
             post(move |a| match done {
                 Ok(()) if a.kind == Kind::Video => a.run(Cmd::Captions),
-                Ok(()) => a.say("Captions are ready to use. Press C in a video"),
+                Ok(()) if a.kind == Kind::Audio => {
+                    if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()) {
+                        v.begin_lyrics(false);
+                    }
+                }
+                Ok(()) => a.say("Captions are ready to use. Press C in a video or a song"),
                 Err(why) => a.say(&why),
             });
         });
@@ -2318,38 +2320,43 @@ impl App {
         (!zoomed).then_some(s)
     }
 
-    /// Where the person put the window, also when they moved it after it took the shape of a picture.
-    fn own_place(&self) -> Option<RECT> {
-        let (own, set) = self.own?;
-        let now = window::outer(self.hwnd);
+    /// Remembers the size if somebody has changed it since it was set.
+    fn see_size(&mut self) {
+        let Some((set, area)) = self.set else { return };
+        let r = self.full.placement(self.hwnd).r;
         let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
-        if size(&now) != size(&set) {
-            return Some(now);
+        if size(&r) != size(&set) {
+            self.place = Some(window::Place { r, area, ..self.place.unwrap_or_default() });
+            self.set = Some((r, area));
         }
-        let (dx, dy) = (now.left - set.left, now.top - set.top);
-        Some(RECT { left: own.left + dx, top: own.top + dy, right: own.right + dx, bottom: own.bottom + dy })
     }
 
-    /// The next file of this kind opens as large as this one was.
+    /// The next file of this kind opens the way this one was left.
     fn keep_place(&mut self) {
-        let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
-        let mut now = self.full.placement(self.hwnd, self.own_place());
-        now.area = self.shape.map_or(0.0, |s| s.w * s.h);
-        // Going through pictures by itself is not how the next one should open.
-        now.full &= self.slides.is_none();
-        let sized =
-            !now.full && !now.max && size(&window::outer(self.hwnd)) != size(&self.own.map_or(self.began, |o| o.1));
+        self.see_size();
+        let now = self.full.placement(self.hwnd);
         let room = room_of(self.path.as_ref().map(|_| self.kind));
         let before = if room == self.room { self.place } else { window::Place::read(self.s.text(room)) };
-        // It was only passed on the way from another kind, in a window made for that one.
-        if room != self.room && !sized && !now.full && !now.max && before.is_some() {
-            return;
+        // Going through pictures by itself is not how the next one should open.
+        let full = now.full && self.slides.is_none();
+        let mut p = window::Place { max: now.max, full, ..before.unwrap_or_default() };
+        if let Some(r) = p.chosen(0.0).filter(|_| room == self.room) {
+            // As large as it was chosen, where the window is now.
+            let (dx, dy) = (now.r.left + now.r.right - r.left - r.right, now.r.top + now.r.bottom - r.top - r.bottom);
+            p.r =
+                RECT { left: r.left + dx / 2, top: r.top + dy / 2, right: r.right + dx / 2, bottom: r.bottom + dy / 2 };
         }
-        let place = before.map_or(now, |b| b.after(now, sized, self.grown));
-        self.s.set(room, &place.write());
+        if room == "window" {
+            p.r = now.r;
+        }
+        self.s.set(room, &p.write());
+        self.s.set(
+            self.room,
+            &self.place.filter(|_| room != self.room).map_or(self.s.text(self.room).into(), |p| p.write()),
+        );
     }
 
-    /// The window takes the shape of a picture or a video, and its own again for everything else.
+    /// The window gets the size of what is in it, or the one that was chosen for this kind of file.
     fn take_shape(&mut self) {
         let shape = self.view.as_ref().and_then(|v| v.shape());
         // It was turned, or a video has said how large it is.
@@ -2366,32 +2373,36 @@ impl App {
         }
         self.shape_due = false;
         if !window::is_free(self.hwnd) {
-            self.own = None;
+            self.set = None;
             return;
         }
-        let own = self.own_place();
-        match shape.filter(|_| self.s.yes("window-fits") && !self.info) {
-            Some(s) => {
-                let before = self.place.filter(|_| self.room == room_of(Some(self.kind))).map_or(0.0, |p| p.area);
-                let own = own.unwrap_or_else(|| {
-                    let now = window::outer(self.hwnd);
-                    let more = if window::much_larger(s.w * s.h, before) { window::roomy(now) } else { now };
-                    self.grown |= more != now;
-                    more
-                });
-                window::take_shape(self.hwnd, s, own);
-                self.own = Some((own, window::outer(self.hwnd)));
+        self.see_size();
+        let room = room_of(Some(self.kind));
+        let new = room != self.room || self.set.is_none();
+        if room != self.room {
+            if let Some(p) = self.place {
+                self.s.set(self.room, &p.write());
             }
-            None => {
-                self.own = None;
-                if let Some(r) = own {
-                    let f = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
-                    unsafe {
-                        let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, f);
-                    }
-                }
-            }
+            self.room = room;
+            self.place = window::Place::read(self.s.text(room));
         }
+        let area = shape.map_or(0.0, |s| s.w * s.h);
+        let chosen = self.place.and_then(|p| p.chosen(area));
+        let size = match (shape.filter(|_| self.s.yes("window-fits") && !self.info), chosen) {
+            (Some(s), Some(r)) => window::Size::Like(s, r),
+            (Some(s), None) => window::Size::Natural(s),
+            // From one page to the next it stays as it is.
+            _ if !new && shape.is_none() => return,
+            (None, Some(r)) => window::Size::Chosen(r),
+            (None, None) => window::Size::Usual(match self.kind {
+                Kind::Audio => (440.0, 740.0),
+                Kind::Pdf | Kind::Document | Kind::Text => (980.0, 1100.0),
+                _ => (1200.0, 800.0),
+            }),
+        };
+        // The first time it opens where it was the last time.
+        let around = chosen.filter(|_| self.set.is_none()).unwrap_or_else(|| window::outer(self.hwnd));
+        self.set = Some((window::fit(self.hwnd, size, around), area));
     }
 
     fn area(&self, w: f32, h: f32) -> Rect {
