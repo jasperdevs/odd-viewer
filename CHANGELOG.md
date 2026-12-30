@@ -30,11 +30,12 @@
 - PDFs and books open where you stopped reading
 - Text can be as large as 48
 - MIDI files play, with the instruments of Windows
+- Every kind of file has its own icon, more than 900 in all, with its name on it
 - Many more kinds of files: old Word and PowerPoint, web pages, Kindle and FB2 books, Outlook mail, contacts, calendars, databases, Parquet tables, DXF drawings, programs, shortcuts, and more
 
 ### Performance
 
-- OddViewer takes about 30 MB on the drive after Setup, and not 201. It opens files as quickly as before
+- OddViewer takes about 32 MB on the drive after Setup, and not 201. It opens files as quickly as before
 - OddViewer starts in about 45 ms, and not in 215
 - A video moves about 270 ms after you open it, and not after 460. Only the very first one takes longer
 - Nothing fades or slides any more, so everything is there at once. The buttons go the moment the mouse leaves. A setting brings the animations back
@@ -44,7 +45,6 @@
 ### Fixed
 
 - Zooming out stops at the whole picture, and holds at its real size
-- Your files keep the icons of Windows
 - A thin line at the edges of the window
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go

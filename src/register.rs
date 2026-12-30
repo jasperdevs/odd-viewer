@@ -39,18 +39,30 @@ fn words(k: Kind) -> &'static str {
     }
 }
 
-/// The icon Windows itself has for such a file. A file should look the same, whatever opens it.
-fn icon(k: Kind) -> &'static str {
-    match k {
-        Kind::Picture => "%SystemRoot%\\System32\\imageres.dll,-72",
-        Kind::Video => "%SystemRoot%\\System32\\imageres.dll,-133",
-        Kind::Audio => "%SystemRoot%\\System32\\imageres.dll,-131",
-        Kind::Document => "%SystemRoot%\\System32\\imageres.dll,-90",
-        Kind::Archive => "%SystemRoot%\\System32\\imageres.dll,-174",
-        Kind::Font => "%SystemRoot%\\System32\\imageres.dll,-124",
-        Kind::Text => "%SystemRoot%\\System32\\imageres.dll,-102",
-        _ => "%SystemRoot%\\System32\\imageres.dll,-2",
-    }
+/// The names of the icons in the program, in order. scripts/icons.py draws them and writes both files.
+const ICONS: &str = include_str!("../assets/file-icons.txt");
+
+/// The number of an icon inside the program.
+fn icon(name: &str) -> Option<usize> {
+    ICONS.lines().position(|l| l == name).map(|n| 1001 + n)
+}
+
+/// What Windows calls the files of one kind.
+fn class_of(k: Kind) -> String {
+    format!("OddViewer.{}", words(k).replace(' ', ""))
+}
+
+/// These start something. Windows must go on doing that.
+fn starts(e: &str) -> bool {
+    const ALL: &str = "bat cmd reg url inf msix appx msixbundle appxbundle jar vbs vbe wsf hta ahk au3 website";
+    files::in_list(ALL, e)
+}
+
+/// Every ending once, with its kind: the first list that has it counts, as in files::kind_by_name.
+fn endings() -> Vec<(Kind, &'static str)> {
+    let mut seen = std::collections::HashSet::new();
+    let all = files::all_endings().into_iter().flat_map(|(k, list)| list.into_iter().map(move |e| (k, e)));
+    all.filter(|(_, e)| seen.insert(*e)).collect()
 }
 
 pub fn is_there() -> bool {
@@ -86,41 +98,31 @@ pub fn add() -> bool {
     let app = format!("{CLASSES}\\Applications\\OddViewer.exe");
     ok &= put(&format!("{app}\\shell\\open\\command"), "", &command);
     put(&app, "FriendlyAppName", "OddViewer");
-    for (kind, list) in files::all_endings() {
-        let name = format!("OddViewer.{}", words(kind).replace(' ', ""));
-        let class = format!("{CLASSES}\\{name}");
+    // For a file that was given to the program itself with "Open with". Without this it gets the logo of the app.
+    let sign = |class: &str, name: &str| {
+        icon(name).is_some_and(|n| put(&format!("{class}\\DefaultIcon"), "", &format!("{exe},-{n}")))
+    };
+    ok &= sign(&app, "KIND-Any");
+    // One for each kind: 0.1.0 had only these, so that is what Windows may have written down as the choice.
+    for (kind, _) in files::all_endings() {
+        let class = format!("{CLASSES}\\{}", class_of(kind));
         ok &= put(&class, "", words(kind));
-        let windows = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
-        put(&format!("{class}\\DefaultIcon"), "", &icon(kind).replace("%SystemRoot%", &windows));
+        ok &= sign(&class, &class_of(kind).replace("OddViewer.", "KIND-"));
         ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
-        for e in list {
-            // These start something. Windows must go on doing that.
-            if matches!(
-                e,
-                "bat"
-                    | "cmd"
-                    | "reg"
-                    | "url"
-                    | "inf"
-                    | "msix"
-                    | "appx"
-                    | "msixbundle"
-                    | "appxbundle"
-                    | "jar"
-                    | "vbs"
-                    | "vbe"
-                    | "wsf"
-                    | "hta"
-                    | "ahk"
-                    | "au3"
-                    | "website"
-            ) {
-                continue;
-            }
-            put(&format!("{ABOUT}\\FileAssociations"), &format!(".{e}"), &name);
-            put(&format!("{app}\\SupportedTypes"), &format!(".{e}"), "");
-            put(&format!("{CLASSES}\\.{e}\\OpenWithProgids"), &name, "");
+    }
+    // And one for each ending, as Windows takes the icon from here.
+    for (kind, e) in endings() {
+        if starts(e) {
+            continue;
         }
+        let name = format!("OddViewer.{e}");
+        let class = format!("{CLASSES}\\{name}");
+        ok &= put(&class, "", &format!("{} ({})", words(kind), e.to_uppercase()));
+        ok &= sign(&class, e);
+        ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
+        put(&format!("{ABOUT}\\FileAssociations"), &format!(".{e}"), &name);
+        put(&format!("{app}\\SupportedTypes"), &format!(".{e}"), "");
+        put(&format!("{CLASSES}\\.{e}\\OpenWithProgids"), &name, "");
     }
     tell();
     ok
@@ -133,14 +135,17 @@ pub fn remove() {
     unsafe {
         let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, w!("Software\\RegisteredApplications"), w!("OddViewer"));
     }
+    let forget = |e: &str, name: &str| unsafe {
+        let key = HSTRING::from(format!("{CLASSES}\\.{e}\\OpenWithProgids"));
+        let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &HSTRING::from(name));
+    };
     for (kind, list) in files::all_endings() {
-        let name = format!("OddViewer.{}", words(kind).replace(' ', ""));
+        let name = class_of(kind);
         drop_key(&format!("{CLASSES}\\{name}"));
         for e in list {
-            let key = HSTRING::from(format!("{CLASSES}\\.{e}\\OpenWithProgids"));
-            unsafe {
-                let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &HSTRING::from(&name));
-            }
+            forget(e, &name);
+            forget(e, &format!("OddViewer.{e}"));
+            drop_key(&format!("{CLASSES}\\OddViewer.{e}"));
         }
     }
     tell();
@@ -219,5 +224,20 @@ pub fn set_command(on: bool) -> bool {
         let l = LPARAM(w!("Environment").as_ptr() as isize);
         SendMessageTimeoutW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), l, SMTO_ABORTIFHUNG, 1000, None);
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everything_has_an_icon() {
+        let missing: Vec<_> = endings().into_iter().filter(|(_, e)| icon(e).is_none()).collect();
+        assert!(missing.is_empty(), "run scripts/icons.py: {missing:?}");
+        for (kind, _) in files::all_endings() {
+            assert!(icon(&class_of(kind).replace("OddViewer.", "KIND-")).is_some());
+        }
+        assert!(icon("KIND-Any").is_some());
     }
 }
