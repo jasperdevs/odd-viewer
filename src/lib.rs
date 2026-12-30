@@ -4,6 +4,7 @@ mod app;
 mod archive;
 pub mod commands;
 mod doc;
+mod edit;
 mod files;
 mod gfx;
 mod highlight;

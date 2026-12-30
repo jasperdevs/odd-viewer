@@ -124,11 +124,15 @@ impl Menu {
     }
 }
 
+type Then = Box<dyn FnOnce(&mut App)>;
+
 struct Question {
     title: String,
     text: String,
     button: &'static str,
     cmd: Cmd,
+    /// Another way out, before Cancel. With it, the first one harms nothing.
+    other: Option<(&'static str, Cmd)>,
     /// The file it is about, whatever is opened while it asks.
     path: PathBuf,
 }
@@ -167,6 +171,10 @@ pub struct App {
     pub full: Full,
     menu: Option<Menu>,
     question: Option<Question>,
+    /// What was about to happen when it asked whether to save.
+    leaving: Option<Then>,
+    /// The first half of a letter that Windows sends in two.
+    half: u16,
     note: Option<(String, Instant)>,
     info: bool,
     disk_facts: Option<(PathBuf, u64, Option<std::time::SystemTime>)>,
@@ -205,9 +213,9 @@ pub struct App {
     pub pause: f32,
     /// What is behind the window shines through where nothing is drawn.
     glass: bool,
-    /// The window still has to take the shape of what it shows.
     /// Known before there was a player.
     video_size: Option<(PathBuf, (f32, f32))>,
+    /// The window still has to take the shape of what it shows.
     shape_due: bool,
     shape: Option<Shape>,
     /// Where the person put the window, and where it is since it took the shape of a picture.
@@ -348,6 +356,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             full: Full::new(),
             menu: None,
             question: None,
+            leaving: None,
+            half: 0,
             note: None,
             info: false,
             disk_facts: None,
@@ -677,7 +687,16 @@ impl App {
                     }
                 }
                 WM_CHAR => {
-                    if let Some(c) = char::from_u32(w.0 as u32).filter(|c| !c.is_control()) {
+                    let unit = w.0 as u16;
+                    if (0xd800..0xdc00).contains(&unit) {
+                        self.half = unit;
+                        return done;
+                    }
+                    let both = [std::mem::take(&mut self.half), unit];
+                    let both = if both[0] == 0 { &both[1..] } else { &both[..] };
+                    if let Some(c) = char::decode_utf16(both.iter().copied()).next().and_then(|c| c.ok())
+                        && !c.is_control()
+                    {
                         if self.ui.in_field() {
                             self.ui.typed.push(Typed::Char(c));
                         } else if let Some(v) = &mut self.view {
@@ -736,7 +755,15 @@ impl App {
                     self.dirty = true;
                     return done;
                 }
+                // Windows wants to shut down, and there is something nobody saved.
+                WM_QUERYENDSESSION if self.unsaved() => {
+                    self.keeps_open(|a| a.run(Cmd::Close));
+                    return Some(LRESULT(0));
+                }
                 WM_CLOSE => {
+                    if self.keeps_open(|a| a.run(Cmd::Close)) {
+                        return done;
+                    }
                     self.leave_view();
                     let own = self.own_place();
                     let place = self.full.placement(self.hwnd, own);
@@ -884,7 +911,8 @@ impl App {
                     if around {
                         a.read_folder(p.clone());
                     }
-                    if file {
+                    // What you wrote is worth more. When it is saved, it asks.
+                    if file && !a.unsaved() {
                         a.store.forget(&p);
                         a.changed = None;
                         a.reopen();
@@ -898,6 +926,10 @@ impl App {
 
     pub fn open(&mut self, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
+        if self.unsaved() {
+            self.keeps_open(|a| a.open(path));
+            return;
+        }
         self.leave_view();
         self.turn += 1;
         (self.menu, self.question) = (None, None);
@@ -1042,6 +1074,9 @@ impl App {
     /// The same file in another way: as text, as bytes.
     fn open_as(&mut self, how: views::As) {
         let Some(p) = self.path.clone() else { return };
+        if self.keeps_open(move |a| a.open_as(how)) {
+            return;
+        }
         self.leave_view();
         self.turn += 1;
         self.how = how;
@@ -1273,6 +1308,10 @@ impl App {
 
     fn dropped(&mut self, all: Vec<PathBuf>) {
         let Some(first) = all.first().cloned() else { return };
+        if self.unsaved() {
+            self.keeps_open(|a| a.dropped(all));
+            return;
+        }
         // A subtitle dropped on a video belongs to it.
         if let (Some(v), "srt" | "ass" | "ssa" | "vtt" | "sub") =
             (self.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()), files::ends_with(&first).as_str())
@@ -1383,6 +1422,10 @@ impl App {
         }
         if n == 2 && media {
             self.pressed = false;
+            // The first of the two clicks has paused it. Two of them are for the size only.
+            if self.kind == Kind::Video {
+                self.run(Cmd::Play);
+            }
             self.run(Cmd::FullScreen);
         }
         let whole = self.fits().is_some();
@@ -1396,6 +1439,9 @@ impl App {
             && let Some(v) = &mut self.view
         {
             v.release();
+            if let Some(c) = v.click() {
+                self.run(c);
+            }
         }
         self.drag_out = None;
         self.dirty = true;
@@ -1487,6 +1533,20 @@ impl App {
             // Letters come as letters. Only what does something is a key.
             return m.ctrl || !(0x20..=0x5a).contains(&key) || (0x21..=0x2e).contains(&key);
         }
+        if self.view.as_ref().is_some_and(|v| v.edits()) && !self.ui.in_field() && !self.ui.ring {
+            // Some keyboards write signs with Ctrl and Alt together.
+            if m.alt && m.ctrl {
+                return false;
+            }
+            if !m.alt {
+                if self.view.as_mut().is_some_and(|v| v.key(key, m)) {
+                    return true;
+                }
+                if !m.ctrl && matches!(key, 0x20 | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2) {
+                    return false;
+                }
+            }
+        }
         if k == VK_TAB && !m.ctrl {
             self.ui.tab(m.shift);
             return true;
@@ -1568,6 +1628,9 @@ impl App {
                 ('P', true) => Cmd::Print,
                 ('E', true) => Cmd::ShowInFolder,
                 ('W' | 'Q', true) => Cmd::Close,
+                ('S', true) if m.shift => Cmd::SetText("save".into(), "as".into()),
+                ('H', true) => Cmd::Replace,
+                ('E', false) => Cmd::Edit,
                 ('S', true) => {
                     if self.kind == Kind::Video {
                         Cmd::SaveFrame
@@ -1612,8 +1675,106 @@ impl App {
 
     // -------------------------------------------------------- what can be done
 
+    fn unsaved(&self) -> bool {
+        self.view.as_ref().is_some_and(|v| v.unsaved())
+    }
+
+    /// Something was written and not saved. Then it asks first, and does `then` only after the answer.
+    fn keeps_open(&mut self, then: impl FnOnce(&mut App) + 'static) -> bool {
+        if !self.unsaved() {
+            return false;
+        }
+        self.leaving = Some(Box::new(then));
+        self.menu = None;
+        self.question = Some(Question {
+            title: "Save your changes?".into(),
+            text: format!("You changed {}.", self.name()),
+            button: "Save",
+            cmd: Cmd::SetText("save".into(), "leave".into()),
+            other: Some(("Don't save", Cmd::SetText("save".into(), "drop".into()))),
+            path: self.path.clone().unwrap_or_default(),
+        });
+        self.ui.focus = id("answer");
+        self.ui.ring = true;
+        self.dirty = true;
+        true
+    }
+
+    /// `how`: "" in its own file, "as" in another one, "over" whatever happened to the file, "leave" and then away.
+    fn save(&mut self, how: &str) {
+        self.question = None;
+        self.dirty = true;
+        let Some(path) = self.path.clone() else { return };
+        if how != "leave" && how != "drop" && how != "over" {
+            self.leaving = None;
+        }
+        let is_text = self.view.as_mut().is_some_and(|v| v.as_any().is::<views::text::TextView>());
+        if !is_text {
+            return;
+        }
+        if how == "as" {
+            let (hwnd, name) = (self.hwnd.0 as isize, self.name());
+            return post_outside(move || {
+                let to = files::ask_where_to_save(HWND(hwnd as *mut _), &name);
+                post(move |a| {
+                    let Some(to) = to else { return };
+                    match a.view.as_mut().map(|v| v.save(Some(&to))) {
+                        Some(Ok(words)) => {
+                            a.say(words);
+                            if let Some(v) = &mut a.view {
+                                v.forget();
+                            }
+                            a.open(to);
+                        }
+                        Some(Err(why)) => a.say(&why),
+                        None => {}
+                    }
+                });
+            });
+        }
+        let Some(v) = &mut self.view else { return };
+        if how == "drop" {
+            v.forget();
+        } else if v.unsaved() {
+            let known = self.changed.as_ref().filter(|c| c.0 == path).map(|c| c.1);
+            let now = crate::picture::store::changed(&path);
+            if how != "over" && known.is_some() && now.is_some() && now != known {
+                self.question = Some(Question {
+                    title: "Save over the newer file?".into(),
+                    text: format!("Another program changed {} while you had it open here.", self.name()),
+                    button: "Save over it",
+                    cmd: Cmd::SetText("save".into(), "over".into()),
+                    other: None,
+                    path,
+                });
+                return self.focus_question();
+            }
+            match v.save(None) {
+                Ok(words) => {
+                    self.changed = crate::picture::store::changed(&path).map(|w| (path, w));
+                    self.say(words);
+                }
+                Err(why) => {
+                    self.leaving = None;
+                    return self.say(&why);
+                }
+            }
+        }
+        if let Some(then) = self.leaving.take() {
+            then(self);
+        }
+    }
+
     pub fn run(&mut self, c: Cmd) {
         self.dirty = true;
+        if let Cmd::SetText(what, how) = &c
+            && what == "save"
+        {
+            return self.save(&how.clone());
+        }
+        if c == Cmd::SaveCopy && self.view.as_mut().is_some_and(|v| v.as_any().is::<views::text::TextView>()) {
+            return self.save("");
+        }
         if let Some(v) = &mut self.view
             && v.cmd(&c, self.hwnd, &mut self.s)
         {
@@ -1637,6 +1798,9 @@ impl App {
                 self.open(p);
             }
             Cmd::Back => {
+                if self.keeps_open(|a| a.run(Cmd::Back)) {
+                    return;
+                }
                 if let Some(b) = self.back.pop() {
                     self.list_folder = b.path.parent().map(|p| p.to_owned());
                     self.list = b.list;
@@ -1734,6 +1898,7 @@ impl App {
                         text: format!("{} goes to the Recycle Bin.", self.name()),
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "".into()),
+                        other: None,
                         path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
@@ -1748,6 +1913,7 @@ impl App {
                         text: format!("{} does not go to the Recycle Bin and can't be put back.", self.name()),
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "for good".into()),
+                        other: None,
                         path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
@@ -1883,6 +2049,8 @@ impl App {
             }
             m.push(item(icons::DELETE, "Delete", "Del", Cmd::Delete));
             m.push(line());
+            let full = self.full.on.get();
+            m.push(Item { on: full, ..item(icons::FULL, "Full screen", "F", Cmd::FullScreen) });
             m.push(Item { on: self.info, ..item(icons::INFO, "Details", "I", Cmd::Info) });
         }
         let on = unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 };
@@ -2029,10 +2197,10 @@ impl App {
         let over = self.over();
         let dark = self.full.on.get() && matches!(self.kind, Kind::Picture | Kind::Video);
         // Words are read on a plain ground. Around a picture, and in an empty window, the glass can be seen.
-        let ground = if dark && !self.t.contrast {
-            BLACK
-        } else if self.glass && !self.info && (over || self.path.is_none()) {
+        let ground = if self.glass && !dark && !self.info && (over || self.path.is_none()) {
             page.alpha(0.3)
+        } else if (dark || over) && !self.t.contrast {
+            BLACK
         } else {
             page
         };
@@ -2075,7 +2243,13 @@ impl App {
         if let Some(v) = &mut self.view {
             // A dark picture has light words over it, also in the light look.
             v.paint(&mut st);
-            v.bar(&mut st);
+            if self.kind == Kind::Picture && v.shape().is_some() && !self.s.yes("photo-bar") {
+                if self.list.len() > 1 {
+                    side_buttons(&mut st);
+                }
+            } else {
+                v.bar(&mut st);
+            }
             again = v.moves();
         } else if self.path.is_none() {
             empty(&mut st);
@@ -2109,6 +2283,7 @@ impl App {
                 }
                 _ => String::new(),
             };
+            let count = if self.view.as_ref().is_some_and(|v| v.unsaved()) { "Not saved".to_string() } else { count };
             let cw = if count.is_empty() { 0.0 } else { pen.g.width(&count, SMALL) + 12.0 };
             let nw = pen.g.width(&name, SMALL).ceil().min((room - cw).max(40.0));
             let ink = if self.active { t.text } else { t.muted };
@@ -2171,8 +2346,15 @@ impl App {
             pen.p.lines(pen.g, &q.text, TEXT, rect(r.x + 24.0, r.y + 60.0, w - 48.0, high), Align::Left, t.text);
             let y = r.bottom() - 24.0 - 32.0;
             let red = if t.dark { (rgb(0xff99a4), BLACK) } else { (rgb(0xc42b1c), WHITE) };
-            let red = if t.contrast { (t.accent, t.on_accent) } else { red };
-            if pen.button_in("answer", q.button, rect(r.right() - 24.0 - 200.0, y, 96.0, 32.0), Some(red)) {
+            let red = if t.contrast || q.other.is_some() { (t.accent, t.on_accent) } else { red };
+            let mut left = r.right() - 24.0 - 200.0;
+            if let Some((words, cmd)) = &q.other {
+                if pen.button("other", words, rect(left, y, 96.0, 32.0), false) {
+                    cmds.push(cmd.clone());
+                }
+                left -= 104.0;
+            }
+            if pen.button_in("answer", q.button, rect(left, y, 96.0, 32.0), Some(red)) {
                 cmds.push(q.cmd.clone());
             }
             if pen.button("cancel", "Cancel", rect(r.right() - 24.0 - 96.0, y, 96.0, 32.0), false) {
@@ -2283,6 +2465,31 @@ impl App {
 
     pub fn list_len(&self) -> usize {
         self.list.len()
+    }
+}
+
+/// The next and the one before, where the mouse comes near the side. For photos without a bar.
+fn side_buttons(st: &mut Stage) {
+    let a = st.area;
+    let near = 72f32.min(a.w / 4.0);
+    let y = (a.y + a.h / 2.0 - 20.0).round();
+    for (name, icon, x, cmd) in [
+        ("Previous (Left)", icons::LEFT, a.x + 12.0, Cmd::Step(-1)),
+        ("Next (Right)", icons::RIGHT, a.right() - 52.0, Cmd::Step(1)),
+    ] {
+        let r = rect(x, y, 40.0, 40.0);
+        let mouse = &st.pen.ui;
+        let is = mouse.inside && mouse.y > a.y + 48.0 && (mouse.x - (x + 20.0)).abs() < near;
+        let f = st.pen.ui.fade(id((name, "near")), is as u8 as f32, 120.0) * st.bar;
+        if f <= 0.0 && !views::readable::asked() {
+            continue;
+        }
+        st.pen.p.opacity.set(f);
+        st.pen.p.round(r, 8.0, st.pen.t.popup.alpha(0.86));
+        if st.pen.icon_button(name, icon, r.inset(4.0), name, false, true) {
+            st.cmds.push(cmd);
+        }
+        st.pen.p.opacity.set(1.0);
     }
 }
 

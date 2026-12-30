@@ -160,6 +160,8 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
         out = match &data[..data.len().min(4)] {
             b"\0\0\x01\0" => icon(&data),
             b"DDS " => plain_dds(&data),
+            b"SDPX" | b"XPDS" => film(&data),
+            b"\x59\xa6\x6a\x95" => sun(&data),
             _ => None,
         };
         out = out.or_else(|| common(data, &ext)).or_else(|| windows_way(path, false)).or_else(|| players_way(path));
@@ -387,12 +389,14 @@ fn is_svg(data: &[u8]) -> bool {
 }
 
 fn svg(data: &[u8], path: &Path) -> Option<Picture> {
-    use resvg::usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
+    use resvg::usvg::{FontResolver, FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree};
     let mut options = Options { resources_dir: path.parent().map(|p| p.to_owned()), ..Default::default() };
     options.font_family = "Segoe UI".into();
-    // Only looks for the fonts of the PC once a text needs one.
-    static FONTS: OnceLock<FontdbResolver> = OnceLock::new();
-    let font = FONTS.get_or_init(FontdbResolver::system);
+    static FONTS: OnceLock<Box<dyn FontResolver>> = OnceLock::new();
+    let font = &**FONTS.get_or_init(|| match super::fonts::Fonts::new() {
+        Some(f) => Box::new(f),
+        None => Box::new(FontdbResolver::default()),
+    });
     let image_href = ImageHrefResolver {
         resolve_data: Box::new(|kind, data, o, r| {
             if let Some((w, h)) = says(&data) {
@@ -469,6 +473,86 @@ fn plain_dds(d: &[u8]) -> Option<Picture> {
         ]);
     }
     Some(finish(w, h, out, None, masks[3] == 0))
+}
+
+/// Scans of film. The usual ones, red, green and blue in one piece. The player takes the others, but slowly.
+fn film(d: &[u8]) -> Option<Picture> {
+    let big = d.starts_with(b"SDPX");
+    let n4 = |at: usize| u32_at(d, at).map(|v| if big { v.swap_bytes() } else { v });
+    let (from, w, h) = (n4(4)? as usize, n4(772)?, n4(776)?);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let n = match d.get(800)? {
+        50 => 3,
+        51 => 4,
+        _ => return None,
+    };
+    let packed = n4(804)?;
+    let packed = if big { packed >> 16 } else { packed & 0xffff };
+    let count = (w as usize).checked_mul(h as usize)?;
+    room(w as usize, h as usize, 4)?;
+    let data = d.get(from..)?;
+    let mut out = vec![255u8; count.checked_mul(4)?];
+    let to = out.par_chunks_exact_mut(4);
+    match d.get(803)? {
+        8 if (w as usize * n).is_multiple_of(4) => {
+            to.zip(data.get(..count * n)?.par_chunks_exact(n)).for_each(|(o, i)| o[..n].copy_from_slice(i));
+        }
+        10 if n == 3 && packed == 1 => to.zip(data.get(..count * 4)?.par_chunks_exact(4)).for_each(|(o, i)| {
+            let v = u32::from_le_bytes(i.try_into().unwrap());
+            let v = if big { v.swap_bytes() } else { v };
+            o[..3].copy_from_slice(&[(v >> 24) as u8, (v >> 14) as u8, (v >> 4) as u8]);
+        }),
+        16 if (w as usize * n).is_multiple_of(2) => {
+            to.zip(data.get(..count * n * 2)?.par_chunks_exact(n * 2))
+                .for_each(|(o, i)| (0..n).for_each(|c| o[c] = i[c * 2 + !big as usize]));
+        }
+        _ => return None,
+    }
+    Some(finish(w, h, out, None, n == 3))
+}
+
+/// Pictures of old Sun computers, with all colors.
+fn sun(d: &[u8]) -> Option<Picture> {
+    let n4 = |i: usize| u32_at(d, i * 4).map(u32::swap_bytes);
+    let (w, h, bits, how) = (n4(1)?, n4(2)?, n4(3)?, n4(5)?);
+    if !matches!(bits, 24 | 32) || how > 3 || w == 0 || h == 0 {
+        return None;
+    }
+    room(w as usize, h as usize, 8)?;
+    let n = bits as usize / 8;
+    let row = (w as usize * n).next_multiple_of(2);
+    let mut data = std::borrow::Cow::Borrowed(d.get(32usize.checked_add(n4(7)? as usize)?..)?);
+    if how == 2 {
+        let all = row * h as usize;
+        let mut out = Vec::with_capacity(all);
+        let mut i = data.iter().copied();
+        while out.len() < all {
+            match i.next()? {
+                0x80 => match i.next()? {
+                    0 => out.push(0x80),
+                    many => {
+                        let v = i.next()?;
+                        out.extend(std::iter::repeat_n(v, many as usize + 1));
+                    }
+                },
+                v => out.push(v),
+            }
+        }
+        data = out.into();
+    }
+    let mut out = vec![255u8; w as usize * h as usize * 4];
+    let rows = data.get(..row * h as usize)?.par_chunks_exact(row.max(1));
+    out.par_chunks_exact_mut((w as usize * 4).max(1)).zip(rows).for_each(|(o, i)| {
+        for (o, i) in o.chunks_exact_mut(4).zip(i.chunks_exact(n)) {
+            o[..3].copy_from_slice(&i[n - 3..]);
+            if how != 3 {
+                o.swap(0, 2);
+            }
+        }
+    });
+    Some(finish(w, h, out, None, true))
 }
 
 /// The player turns a picture that is in one piece, but not one that is put together from tiles.

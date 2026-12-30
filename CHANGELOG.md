@@ -8,10 +8,21 @@
 - The buttons and the name lie over the picture, and go away when the mouse rests or leaves
 - The window takes the shape of each picture and video, also when you turn it
 - Take a picture or video anywhere to move the window. With Ctrl you pull the file out
-- Around a small picture, what is behind the window shines through
+- Around a small picture it is black. A setting lets what is behind shine through
+- Photos have no bar any more, only arrows at the sides. A right-click has everything, and a setting brings the bar back
+- Write in text and code: press E. With undo, find and replace, and Ctrl+S, in the encoding the file has
+- The small picture over the line of a video shows the exact moment you point at
+- A click on a video pauses it
+
+### Performance
+
+- The first drawing with words in it opens in about 12 ms, and not in 3 seconds
+- DPX and Sun pictures open in under 20 ms, and not in 200 to 400
 
 ### Fixed
 
+- A thin line at the edges of the window
+- Letting go of the line of a video lands exactly where you let go
 - A file in an archive without a date no longer says 1969
 - Setup makes OddViewer one of the apps Windows offers for your files
 

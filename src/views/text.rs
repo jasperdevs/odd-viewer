@@ -1,11 +1,13 @@
 //! Text and code. Only the lines you see are set, so a file of a hundred megabytes scrolls like one of a page.
 
+use crate::edit::{self, History, How};
 use crate::gfx::*;
 use crate::highlight::{self, Class, Language};
 use crate::settings::Settings;
 use crate::ui::*;
 use crate::view::*;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::ID2D1SolidColorBrush;
@@ -50,6 +52,43 @@ impl Lines {
 
     pub fn len(&self) -> usize {
         self.starts.len()
+    }
+
+    /// Puts something else in a place, and finds the lines anew only there. Says the first line that is different.
+    fn replace(&mut self, r: std::ops::Range<usize>, new: &[u8]) -> usize {
+        let is_piece = |s: &Self, i: usize| s.pieces.binary_search(&(i as u32)).is_ok();
+        let (mut first, mut last) = (self.line_of(r.start), self.line_of(r.end) + 1);
+        while is_piece(self, first) {
+            first -= 1;
+        }
+        while last < self.starts.len() && is_piece(self, last) {
+            last += 1;
+        }
+        let from = self.starts[first] as usize;
+        let to = self.starts.get(last).map(|s| *s as usize);
+        let by = new.len() as i64 - r.len() as i64;
+        Arc::make_mut(&mut self.text).splice(r, new.iter().copied());
+        let end = to.map_or(self.text.len(), |t| (t as i64 + by) as usize);
+        let mut part = Lines::new(self.text[from..end].to_vec(), "");
+        if to.is_some() {
+            // After the last line end comes the line that is there already.
+            part.starts.pop();
+        }
+        self.longest = self.longest.max(part.longest);
+        let more = part.starts.len() as i64 - (last - first) as i64;
+        for s in &mut self.starts[last..] {
+            *s = (*s as i64 + by) as u32;
+        }
+        self.starts.splice(first..last, part.starts.iter().map(|s| s + from as u32));
+        let (a, b) = (
+            self.pieces.partition_point(|p| (*p as usize) < first),
+            self.pieces.partition_point(|p| (*p as usize) < last),
+        );
+        for p in &mut self.pieces[b..] {
+            *p = (*p as i64 + more) as u32;
+        }
+        self.pieces.splice(a..b, part.pieces.iter().map(|p| p + first as u32));
+        first
     }
 
     fn range(&self, i: usize) -> std::ops::Range<usize> {
@@ -158,10 +197,21 @@ pub struct TextView {
     at: usize,
     look: usize,
     name: String,
+    path: Option<PathBuf>,
+    /// The file began with the sign that says how it is written.
+    bom: bool,
+    editing: bool,
+    history: History,
+    /// How far to the right the caret wants to be, going up and down.
+    goal: Option<f32>,
+    /// The caret has to be seen.
+    follow: bool,
+    with: Option<Field>,
 }
 
 impl TextView {
     pub fn new(data: Vec<u8>, name: &str) -> TextView {
+        let bom = encoding_rs::Encoding::for_bom(&data).is_some();
         let (text, encoding) = read_text(data);
         let lines = Lines::new(text, encoding);
         TextView {
@@ -189,7 +239,384 @@ impl TextView {
             at: 0,
             look: 0,
             name: name.to_string(),
+            path: None,
+            bom,
+            editing: false,
+            history: History::new(),
+            goal: None,
+            follow: false,
+            with: None,
         }
+    }
+
+    /// Where it can be written back to. An empty file is there to be written in.
+    pub fn of(mut self, path: &Path) -> TextView {
+        self.path = Some(path.to_owned());
+        self.editing = self.lines.text.is_empty() && !path.starts_with(crate::archive::place());
+        self
+    }
+
+    fn at(&self, s: Spot) -> usize {
+        self.lines.range(s.0).start + s.1
+    }
+
+    fn spot_of(&self, at: usize) -> Spot {
+        let i = self.lines.line_of(at);
+        let r = self.lines.range(i);
+        (i, at.saturating_sub(r.start).min(r.len()))
+    }
+
+    fn caret_to(&mut self, at: usize, keep: bool) {
+        self.to = self.spot_of(at);
+        if !keep {
+            self.from = self.to;
+        }
+        (self.goal, self.follow, self.rest) = (None, true, 0.0);
+    }
+
+    fn put_in(&mut self, r: std::ops::Range<usize>, new: &[u8]) {
+        let first = self.lines.replace(r, new);
+        self.states.truncate(first + 1);
+        self.set.retain(|i, _| *i < first);
+        self.found.clear();
+        if self.finding && self.lines.text.len() < 8 << 20 {
+            self.found = find_all(&self.lines.text, &self.field.text, 100_000);
+            self.at = self.at.min(self.found.len().saturating_sub(1));
+        }
+    }
+
+    fn change(&mut self, r: std::ops::Range<usize>, new: &[u8], how: How) {
+        let old = self.lines.text[r.clone()].to_vec();
+        let at = r.start;
+        if old != new {
+            let before = (self.at(self.from), self.at(self.to));
+            self.put_in(r, new);
+            self.history.add(at, old, new, before, how);
+        }
+        self.caret_to(at + new.len(), false);
+    }
+
+    fn put(&mut self, new: &[u8], how: How) {
+        let at = self.at(self.to);
+        self.change(self.picked().unwrap_or(at..at), new, how);
+    }
+
+    fn again(&mut self, p: Option<edit::Put>) {
+        if let Some(p) = p {
+            self.put_in(p.range, &p.new);
+            self.caret_to(p.picked.1, false);
+            self.from = self.spot_of(p.picked.0);
+        }
+    }
+
+    /// How this file ends its lines.
+    fn line_end(&self) -> &'static [u8] {
+        match memchr::memchr(b'\n', &self.lines.text) {
+            Some(i) if i == 0 || self.lines.text[i - 1] != b'\r' => b"\n",
+            _ => b"\r\n",
+        }
+    }
+
+    /// The same line ends everywhere, whatever comes from another program.
+    fn our_ends(&self, s: &str) -> Vec<u8> {
+        let one = s.replace("\r\n", "\n").replace('\r', "\n");
+        if self.line_end() == b"\r\n" { one.replace('\n', "\r\n").into_bytes() } else { one.into_bytes() }
+    }
+
+    fn start(&mut self) {
+        let Some(path) = self.path.clone() else { return };
+        let say = |s: &'static str| crate::app::post(move |a| a.say(s));
+        if self.editing {
+            return;
+        }
+        if path.starts_with(crate::archive::place()) {
+            return say("This file is inside an archive. Take it out to change it");
+        }
+        if self.lines.text.len() > edit::MOST {
+            return say("This file is too large to change here");
+        }
+        // What can't be read right would not be the same after saving.
+        let (now, _) = edit::encode(&self.lines.text, self.lines.encoding, self.bom);
+        if !self.history.unsaved() && std::fs::read(&path).is_ok_and(|d| *d != *now) {
+            say("Some letters in this file are damaged. Saving changes them");
+        }
+        self.editing = true;
+        // The caret starts where you look.
+        if self.picked().is_none() && (self.to.0 < self.top || self.to.0 > self.top + self.on_screen()) {
+            self.to = (self.top, 0);
+            self.from = self.to;
+        }
+        self.follow = true;
+        crate::app::post(|a| (a.ui.focus, a.ui.ring) = (0, false));
+    }
+
+    fn on_screen(&self) -> usize {
+        ((self.area.h - 80.0) / self.row.max(1.0)).max(1.0) as usize
+    }
+
+    /// Each picked line a step in or out.
+    fn shift_lines(&mut self, out: bool) {
+        let step = edit::indent(&self.lines.text);
+        let (a, b) = (self.at(self.from.min(self.to)), self.at(self.from.max(self.to)));
+        let t = &self.lines.text;
+        let start = memchr::memrchr(b'\n', &t[..a]).map_or(0, |i| i + 1);
+        // A line of which nothing is picked stays.
+        let b = if b > a && t[b - 1] == b'\n' { edit::before(t, b) } else { b };
+        let end = memchr::memchr(b'\n', &t[b..]).map_or(t.len(), |i| b + i);
+        let mut new = vec![];
+        for (i, l) in t[start..end].split(|b| *b == b'\n').enumerate() {
+            if i > 0 {
+                new.push(b'\n');
+            }
+            if out {
+                let n = if l.first() == Some(&b'\t') {
+                    1
+                } else {
+                    l.iter().take(step.len().max(2)).take_while(|b| **b == b' ').count()
+                };
+                new.extend(&l[n..]);
+            } else if l.is_empty() || l == b"\r" {
+                new.extend(l);
+            } else {
+                new.extend(step);
+                new.extend(l);
+            }
+        }
+        let n = new.len();
+        self.change(start..end, &new, How::Whole);
+        self.from = self.spot_of(start);
+        self.to = self.spot_of(start + n);
+    }
+
+    fn enter(&mut self) {
+        let a = self.picked().map_or(self.at(self.to), |p| p.start);
+        let t = &self.lines.text;
+        let start = memchr::memrchr(b'\n', &t[..a]).map_or(0, |i| i + 1);
+        let deep = t[start..a].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+        let mut new = [self.line_end(), &t[start..start + deep]].concat();
+        // What opens something has its inside a step further in.
+        if self.language.is_some() && a > start && matches!(t[a - 1], b'{' | b'[' | b'(') {
+            new.extend(edit::indent(t));
+        }
+        self.history.split();
+        self.put(&new, How::Typed);
+    }
+
+    /// Where the caret is in its line, in points: x, y, and how high.
+    fn caret_in(&self, i: usize, l: &IDWriteTextLayout) -> (f32, f32, f32) {
+        let r = self.lines.range(i);
+        let bytes = &self.lines.text[r.start..r.start + self.to.1.min(r.len())];
+        let n = String::from_utf8_lossy(bytes).encode_utf16().count();
+        let (mut x, mut y, mut m) = (0.0, 0.0, DWRITE_HIT_TEST_METRICS::default());
+        unsafe {
+            let _ = l.HitTestTextPosition(n as u32, false, &mut x, &mut y, &mut m);
+        }
+        (x, y, m.height)
+    }
+
+    fn at_point(&self, i: usize, x: f32, y: f32) -> Option<Spot> {
+        let l = &self.set.get(&i)?.layout;
+        let (mut tail, mut inside, mut m) =
+            (Default::default(), Default::default(), DWRITE_HIT_TEST_METRICS::default());
+        unsafe {
+            let _ = l.HitTestPoint(x, y, &mut tail, &mut inside, &mut m);
+        }
+        let n = m.textPosition as usize + if tail.as_bool() { m.length as usize } else { 0 };
+        let r = self.lines.range(i);
+        let text = String::from_utf8_lossy(&self.lines.text[r.clone()]);
+        Some((i, from_utf16(&text, n).min(r.len())))
+    }
+
+    /// One row up or down, as it is seen: a long line can have many.
+    fn row_step(&mut self, down: bool) {
+        let i = self.to.0;
+        let x;
+        if let Some(s) = self.set.get(&i) {
+            let (cx, cy, ch) = self.caret_in(i, &s.layout);
+            x = self.goal.unwrap_or(cx);
+            let y = if down { cy + ch * 1.5 } else { cy - ch * 0.5 };
+            if y > 0.0 && y < metrics(&s.layout).height {
+                if let Some(to) = self.at_point(i, x, y) {
+                    self.to = to;
+                }
+                self.goal = Some(x);
+                return;
+            }
+        } else {
+            x = self.goal.unwrap_or(self.to.1 as f32 * self.letter);
+        }
+        let j = if down { i + 1 } else { i.wrapping_sub(1) };
+        if j >= self.lines.len() {
+            self.to = if down { (i, self.lines.range(i).len()) } else { (0, 0) };
+            return;
+        }
+        let y = if down { 1.0 } else { self.set.get(&j).map_or(0.0, |s| metrics(&s.layout).height - 1.0) };
+        self.to = self.at_point(j, x, y).unwrap_or_else(|| {
+            // Not on the screen, so not set yet. All letters are as wide as another.
+            let r = self.lines.range(j);
+            let text = String::from_utf8_lossy(&self.lines.text[r.clone()]);
+            let (mut at, mut column) = (0, 0.0);
+            for c in text.chars() {
+                let w = if c == '\t' { 4.0 - column % 4.0 } else { 1.0 };
+                if (column + w / 2.0) * self.letter > x {
+                    break;
+                }
+                column += w;
+                at += c.len_utf8();
+            }
+            (j, at.min(r.len()))
+        });
+        self.goal = Some(x);
+    }
+
+    /// A key while the text is written in. False when it is none of these.
+    fn edit_key(&mut self, key: u16, m: Mods) -> bool {
+        let t = self.lines.text.clone();
+        let at = self.at(self.to);
+        let line = self.lines.range(self.to.0);
+        let picked = self.picked();
+        let to = match key {
+            0x25 if picked.is_some() && !m.shift && !m.ctrl => picked.unwrap().start,
+            0x27 if picked.is_some() && !m.shift && !m.ctrl => picked.unwrap().end,
+            0x25 if m.ctrl => edit::word_before(&t, at),
+            0x27 if m.ctrl => edit::word_after(&t, at),
+            0x25 => edit::before(&t, at),
+            0x27 => edit::after(&t, at),
+            0x24 if m.ctrl => 0,
+            0x23 if m.ctrl => t.len(),
+            0x24 => {
+                // First to where the words begin, then to the edge.
+                let deep = t[line.clone()].iter().take_while(|b| matches!(b, b' ' | b'\t')).count();
+                if self.to.1 == deep { line.start } else { line.start + deep }
+            }
+            0x23 => line.end,
+            0x26 | 0x28 if m.ctrl => return false,
+            0x26 | 0x28 | 0x21 | 0x22 => {
+                let n = if key < 0x25 { self.on_screen().saturating_sub(1).max(1) } else { 1 };
+                for _ in 0..n {
+                    self.row_step(matches!(key, 0x28 | 0x22));
+                }
+                if !m.shift {
+                    self.from = self.to;
+                }
+                (self.follow, self.rest) = (true, 0.0);
+                self.history.split();
+                return true;
+            }
+            0x08 | 0x2e => {
+                drop(t);
+                let r = picked.unwrap_or_else(|| {
+                    let t = &self.lines.text;
+                    match (key == 8, m.ctrl) {
+                        (true, true) => edit::word_before(t, at)..at,
+                        (true, false) => edit::before(t, at)..at,
+                        (false, true) => at..edit::word_after(t, at),
+                        (false, false) => at..edit::after(t, at),
+                    }
+                });
+                self.change(r, b"", if m.ctrl { How::Whole } else { How::Erased });
+                return true;
+            }
+            _ => {
+                drop(t);
+                match key {
+                    0x0d => self.enter(),
+                    0x09 if m.ctrl => return false,
+                    0x09 if m.shift || self.from.0 != self.to.0 => self.shift_lines(m.shift),
+                    0x09 => self.put(edit::indent(&self.lines.text), How::Typed),
+                    0x5a if m.ctrl && !m.shift => {
+                        let p = self.history.undo();
+                        self.again(p);
+                    }
+                    0x59 | 0x5a if m.ctrl => {
+                        let p = self.history.redo();
+                        self.again(p);
+                    }
+                    0x58 if m.ctrl && picked.is_some() => {
+                        if crate::files::copy_text(&String::from_utf8_lossy(&self.lines.text[picked.unwrap()])) {
+                            self.put(b"", How::Whole);
+                        }
+                    }
+                    0x56 if m.ctrl => {
+                        let new = self.our_ends(&crate::files::paste_text().unwrap_or_default());
+                        if self.lines.text.len() + new.len() > edit::MOST {
+                            crate::app::post(|a| a.say("That is too much for one file here"));
+                        } else if !new.is_empty() {
+                            self.put(&new, How::Whole);
+                        }
+                    }
+                    0x1b if self.finding => self.finding = false,
+                    0x1b => self.editing = false,
+                    _ => return false,
+                }
+                return true;
+            }
+        };
+        self.history.split();
+        self.caret_to(to, m.shift);
+        true
+    }
+
+    /// Moves the text so that the caret is seen.
+    fn keep_seen(&mut self, st: &mut Stage) {
+        let i = self.to.0;
+        let room = (st.area.h - 72.0).max(self.row * 2.0);
+        if i > self.top + self.on_screen() * 2 {
+            (self.top, self.off) = (i.saturating_sub(self.on_screen() / 2), 0.0);
+        } else if i < self.top {
+            (self.top, self.off) = (i, 0.0);
+        }
+        let (l, _) = self.line(st, i);
+        let (cx, cy, ch) = self.caret_in(i, &l);
+        let mut y = cy - self.off;
+        for j in self.top..i {
+            y += self.height(st, j);
+        }
+        if y < 0.0 {
+            self.scroll(st, y);
+        } else if y + ch > room {
+            self.scroll(st, y + ch - room);
+        }
+        if !self.form.2 {
+            let w = self.form.0 - self.letter * 2.0;
+            self.left = self.left.min((cx - self.letter * 2.0).max(0.0)).max(cx - w).max(0.0);
+        }
+    }
+
+    fn replace_one(&mut self) {
+        let Some(new) = self.with.as_ref().map(|f| f.text.clone()) else { return };
+        if let Some(f) = self.found.get(self.at).copied() {
+            let end = (f + self.field.text.len()).min(self.lines.text.len());
+            self.change(f..end, new.as_bytes(), How::Whole);
+            self.find();
+            // On to the next one, and not into what was just put there.
+            self.at = self.found.partition_point(|p| *p < f + new.len());
+            if self.at >= self.found.len() {
+                self.at = 0;
+            }
+            self.go_to_found();
+        }
+    }
+
+    fn replace_all(&mut self) {
+        let Some(new) = self.with.as_ref().map(|f| f.text.clone()) else { return };
+        let all = find_all(&self.lines.text, &self.field.text, usize::MAX);
+        let (Some(first), Some(last)) = (all.first().copied(), all.last().copied()) else { return };
+        let n = self.field.text.len();
+        let t = &self.lines.text;
+        if t.len() + all.len() * new.len() > edit::MOST {
+            return crate::app::post(|a| a.say("That is too much for one file here"));
+        }
+        let mut out = vec![];
+        let mut from = first;
+        for f in &all {
+            out.extend(&t[from..*f]);
+            out.extend(new.as_bytes());
+            from = f + n;
+        }
+        self.change(first..last + n, &out, How::Whole);
+        let many = crate::files::number_words(all.len() as u64);
+        crate::app::post(move |a| a.say(&format!("Replaced {many}")));
     }
 
     fn state(&mut self, line: usize) -> u8 {
@@ -484,6 +911,9 @@ impl View for TextView {
             }
             self.to = self.spot(st, x, y);
         }
+        if std::mem::take(&mut self.follow) && !self.selecting {
+            self.keep_seen(st);
+        }
         let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt * 24.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
@@ -491,7 +921,7 @@ impl View for TextView {
         if self.rest != 0.0 {
             st.pen.ui.again = true;
         }
-        if self.lines.text.is_empty() {
+        if self.lines.text.is_empty() && !self.editing {
             st.say("", "The file is empty.");
         }
         let picked = self.picked();
@@ -535,6 +965,13 @@ impl View for TextView {
                 }
             }
             st.pen.p.layout(&l, x, y, st.pen.t.text);
+            if self.editing && i == self.to.0 {
+                let (cx, cy, ch) = self.caret_in(i, &l);
+                let wide = (1.5 * st.pen.p.scale).round().max(1.0) / st.pen.p.scale;
+                if cx >= self.left - 1.0 {
+                    st.pen.p.fill(rect((x + cx).round(), y + cy, wide, ch.max(self.row * 0.8)), st.pen.t.text);
+                }
+            }
             if gutter > 20.0
                 && let Some(n) = self.lines.number(i)
             {
@@ -576,8 +1013,14 @@ impl View for TextView {
                     self.go_to_found();
                     st.pen.ui.again = true;
                 }
-                Some(Find::Close) => self.finding = false,
+                Some(Find::Close) => {
+                    self.finding = false;
+                    st.pen.ui.focus = 0;
+                }
                 _ => {}
+            }
+            if self.editing && self.with.is_some() {
+                self.replace_bar(st);
             }
         }
     }
@@ -595,6 +1038,13 @@ impl View for TextView {
             tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
             tool(icons::RIGHT, "Next (Right)", Cmd::Step(1)),
             Tool::Line,
+            Tool::Button {
+                icon: icons::EDIT,
+                name: if self.editing { "Stop editing (Esc)" } else { "Edit (E)" },
+                on: self.editing,
+                enabled: true,
+                cmd: Cmd::Edit,
+            },
             tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
             Tool::Button { icon: icons::WRAP, name: "Break long lines (W)", on: wrap, enabled: true, cmd: Cmd::Wrap },
             Tool::Words {
@@ -609,13 +1059,17 @@ impl View for TextView {
         {
             tools.push(tool(icons::PICTURE, "Show it as it is meant", Cmd::AsPicture));
         }
+        if self.history.unsaved() {
+            tools.push(tool(icons::SAVE, "Save (Ctrl+S)", Cmd::SaveCopy));
+        }
         tools.push(tool(icons::MORE, "More", Cmd::More(Rect::default())));
         st.tools(tools);
     }
 
     fn press(&mut self, x: f32, y: f32, m: Mods, clicks: u32) {
         self.mouse = (x, y);
-        self.rest = 0.0;
+        (self.rest, self.goal) = (0.0, None);
+        self.history.split();
         // Without drawing, the place is only known the next time. So it is worked out from what is set.
         let s = self.quick_spot(x, y);
         match clicks {
@@ -663,7 +1117,51 @@ impl View for TextView {
         (self.top, self.off) = ((spot.0 as usize).min(self.lines.len() - 1), spot.1 as f32);
     }
 
+    fn edits(&self) -> bool {
+        self.editing
+    }
+
+    fn unsaved(&self) -> bool {
+        self.history.unsaved()
+    }
+
+    fn forget(&mut self) {
+        self.history.is_saved();
+    }
+
+    fn save(&mut self, to: Option<&Path>) -> Result<&'static str, String> {
+        let Some(path) = to.or(self.path.as_deref()) else { return Err("There is no file to save it in".into()) };
+        let (mut data, fits) = edit::encode(&self.lines.text, self.lines.encoding, self.bom);
+        if !fits {
+            (data, _) = edit::encode(&self.lines.text, "UTF-8", true);
+        }
+        edit::write_over(path, &data).map_err(|e| match e.raw_os_error() {
+            Some(32 | 33) => "Another program has it open. Close it there and save again.".to_string(),
+            Some(112) => "There is no room left on this drive.".to_string(),
+            _ => "Windows does not let this file be changed. Save it in another place with Ctrl+Shift+S.".to_string(),
+        })?;
+        if !fits {
+            (self.lines.encoding, self.bom) = ("UTF-8", true);
+        }
+        if to.is_none() {
+            self.history.is_saved();
+        }
+        Ok(if fits { "Saved" } else { "Saved as UTF-8, because it has letters the old way can't write" })
+    }
+
+    fn typed(&mut self, c: char) {
+        if self.editing && self.lines.text.len() < edit::MOST {
+            if c == ' ' {
+                self.history.split();
+            }
+            self.put(c.encode_utf8(&mut [0; 4]).as_bytes(), How::Typed);
+        }
+    }
+
     fn key(&mut self, key: u16, m: Mods) -> bool {
+        if self.editing && self.edit_key(key, m) {
+            return true;
+        }
         let page = self.area.h - 2.0 * self.row;
         match key {
             0x26 => self.rest -= self.row * 2.0,
@@ -691,6 +1189,13 @@ impl View for TextView {
                 let Some(p) = self.picked() else { return false };
                 crate::files::copy_text(&String::from_utf8_lossy(&self.lines.text[p]));
                 crate::app::post(|a| a.say("Copied"));
+            }
+            Cmd::Edit if self.editing => self.editing = false,
+            Cmd::Edit => self.start(),
+            Cmd::Replace => {
+                self.start();
+                self.with.get_or_insert_default();
+                return self.cmd(&Cmd::Find, _hwnd, s);
             }
             Cmd::Find => {
                 self.finding = true;
@@ -725,7 +1230,12 @@ impl View for TextView {
 
     fn menu(&self) -> Vec<Item> {
         vec![
+            Item { on: self.editing, ..item(icons::EDIT, "Edit", "E", Cmd::Edit) },
+            item(icons::SAVE, "Save", "Ctrl+S", Cmd::SaveCopy),
+            item(' ', "Save as...", "Ctrl+Shift+S", Cmd::SetText("save".into(), "as".into())),
+            line(),
             item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find),
+            item(' ', "Replace...", "Ctrl+H", Cmd::Replace),
             item(icons::TABLE, "Show the bytes", "", Cmd::AsBytes),
         ]
     }
@@ -748,6 +1258,28 @@ impl View for TextView {
 }
 
 impl TextView {
+    /// Under the bar that finds: what to put there instead.
+    fn replace_bar(&mut self, st: &mut Stage) {
+        let w = 340f32.min(st.area.w - 24.0);
+        let r = rect(st.area.right() - w - 20.0, st.area.y + 52.0, w, 40.0);
+        st.pen.p.round(r, 8.0, st.pen.t.popup);
+        st.pen.ui.ground(r, "Replace");
+        let f = rect(r.x + 4.0, r.y + 4.0, w - 8.0 - 148.0, 32.0);
+        let mut field = self.with.take().unwrap_or_default();
+        let a = st.pen.field("replace with", &mut field, f, "Replace with");
+        self.with = Some(field);
+        let one = st.pen.button("replace", "Replace", rect(f.right() + 4.0, f.y, 80.0, 32.0), false);
+        let all = st.pen.button("replace all", "All", rect(f.right() + 88.0, f.y, 60.0, 32.0), false);
+        if a.enter || one {
+            self.replace_one();
+        } else if all {
+            self.replace_all();
+        }
+        if a.enter || one || all {
+            st.pen.ui.again = true;
+        }
+    }
+
     fn quick_spot(&mut self, x: f32, y: f32) -> Spot {
         let mut top = self.area.y + 8.0 - self.off;
         let mut i = self.top;
@@ -838,6 +1370,33 @@ mod tests {
         // Never through the middle of a letter.
         let wide = Lines::new("é".repeat(5000).into_bytes(), "");
         assert!((0..wide.len()).all(|i| std::str::from_utf8(&wide.text[wide.range(i)]).is_ok()));
+    }
+
+    #[test]
+    fn changed_lines_are_as_if_read_anew() {
+        let long = "é".repeat(5000);
+        let mut l = Lines::new(format!("one\r\ntwo\n{long}\nend").into_bytes(), "");
+        let mut seed = 7usize;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        for _ in 0..600 {
+            let n = l.text.len();
+            let mut a = next(n + 1);
+            let mut b = (a + if next(9) == 0 { next(9000) } else { next(12) }).min(n);
+            let inside = |i: usize| i < n && l.text[i] & 0xc0 == 0x80;
+            while inside(a) {
+                a -= 1;
+            }
+            while inside(b) {
+                b += 1;
+            }
+            let new = [&b"x"[..], b"\n", b"", b"\r\n\n", "ü".as_bytes(), &[b'y'; 4100], b"a\nb\nc"][next(7)];
+            l.replace(a..b, new);
+            let fresh = Lines::new(l.text.to_vec(), "");
+            assert_eq!((&l.starts, &l.pieces), (&fresh.starts, &fresh.pieces));
+        }
     }
 
     #[test]
