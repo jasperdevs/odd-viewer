@@ -502,6 +502,9 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
                 crate::testing::step("shown", started);
                 let _ = SetForegroundWindow(a.hwnd);
                 a.next = Some(Instant::now());
+                if let Some(e) = a.path.as_deref().map(files::ends_with).filter(|e| !e.is_empty()) {
+                    std::thread::spawn(move || crate::register::look_again(&e));
+                }
                 // Only now, because the driver would hold up the first picture. It takes over when it is ready.
                 std::thread::spawn(|| {
                     if let Ok(g) = Gfx::new(true).map(Over) {

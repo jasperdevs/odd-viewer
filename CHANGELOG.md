@@ -52,7 +52,7 @@
 - Recordings from TV (.ts) and bare H.264 and H.265 files no longer stay black
 - Numbers such as 1,000 and $5 stand at the right in a CSV table
 - A file in an archive without a date no longer says 1969
-- Setup makes OddViewer one of the apps Windows offers for your files
+- Setup makes OddViewer one of the apps Windows offers for your files, and files that no app opens go to it right away
 
 ## 0.1.0
 

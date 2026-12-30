@@ -1,5 +1,6 @@
 //! Tells Windows which files OddViewer opens. Only for this person, so it needs no admin rights,
 //! and never takes a file away from another app: which app opens what, the person chooses in Windows.
+//! What no app opens at all goes to OddViewer, so that nobody has to choose hundreds of times.
 
 use crate::files::{self, Kind};
 use windows::Win32::System::Registry::*;
@@ -65,26 +66,24 @@ fn endings() -> Vec<(Kind, &'static str)> {
     all.filter(|(_, e)| seen.insert(*e)).collect()
 }
 
+/// The text that a key of this person has.
+fn text(key: &str) -> Option<String> {
+    let mut n = 0u32;
+    let key = HSTRING::from(key);
+    unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, None, Some(&mut n)).ok().ok()?;
+        let mut b = vec![0u16; n as usize / 2 + 1];
+        n = b.len() as u32 * 2;
+        let to = Some(b.as_mut_ptr() as *mut _);
+        RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, to, Some(&mut n)).ok().ok()?;
+        Some(String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]))
+    }
+}
+
 pub fn is_there() -> bool {
     let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase();
-    let mut n = 0u32;
-    let key = HSTRING::from(format!("{CLASSES}\\OddViewer.Picture\\shell\\open\\command"));
-    unsafe {
-        if RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, None, Some(&mut n)).is_err() {
-            return false;
-        }
-        let mut b = vec![0u16; n as usize / 2 + 1];
-        let _ = RegGetValueW(
-            HKEY_CURRENT_USER,
-            &key,
-            None,
-            RRF_RT_REG_SZ,
-            None,
-            Some(b.as_mut_ptr() as *mut _),
-            Some(&mut n),
-        );
-        String::from_utf16_lossy(&b).to_lowercase().contains(&exe)
-    }
+    text(&format!("{CLASSES}\\OddViewer.Picture\\shell\\open\\command"))
+        .is_some_and(|c| c.to_lowercase().contains(&exe))
 }
 
 pub fn add() -> bool {
@@ -98,16 +97,10 @@ pub fn add() -> bool {
     let app = format!("{CLASSES}\\Applications\\OddViewer.exe");
     ok &= put(&format!("{app}\\shell\\open\\command"), "", &command);
     put(&app, "FriendlyAppName", "OddViewer");
-    // For a file that was given to the program itself with "Open with". Without this it gets the logo of the app.
-    let sign = |class: &str, name: &str| {
-        icon(name).is_some_and(|n| put(&format!("{class}\\DefaultIcon"), "", &format!("{exe},-{n}")))
-    };
-    ok &= sign(&app, "KIND-Any");
     // One for each kind: 0.1.0 had only these, so that is what Windows may have written down as the choice.
     for (kind, _) in files::all_endings() {
         let class = format!("{CLASSES}\\{}", class_of(kind));
         ok &= put(&class, "", words(kind));
-        ok &= sign(&class, &class_of(kind).replace("OddViewer.", "KIND-"));
         ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
     }
     // And one for each ending, as Windows takes the icon from here.
@@ -118,14 +111,98 @@ pub fn add() -> bool {
         let name = format!("OddViewer.{e}");
         let class = format!("{CLASSES}\\{name}");
         ok &= put(&class, "", &format!("{} ({})", words(kind), e.to_uppercase()));
-        ok &= sign(&class, e);
+        ok &= sign(&name, e);
         ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
         put(&format!("{ABOUT}\\FileAssociations"), &format!(".{e}"), &name);
         put(&format!("{app}\\SupportedTypes"), &format!(".{e}"), "");
         put(&format!("{CLASSES}\\.{e}\\OpenWithProgids"), &name, "");
     }
+    let all = all_chosen();
+    for (e, class) in &all {
+        if class.is_none() && !starts(e) {
+            put(&format!("{CLASSES}\\.{e}"), "", &format!("OddViewer.{e}"));
+        }
+    }
+    sign_older(&all);
     tell();
     ok
+}
+
+/// Gives a class the icon with this name.
+fn sign(class: &str, name: &str) -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    icon(name).is_some_and(|n| put(&format!("{CLASSES}\\{class}\\DefaultIcon"), "", &format!("{},-{n}", exe.display())))
+}
+
+const OPEN_WITH: &str = "Applications\\OddViewer.exe";
+
+/// The class that Windows uses for such files now.
+fn chosen(e: &str) -> Option<String> {
+    let mut b = [0u16; 260];
+    let mut n = b.len() as u32;
+    let ending = HSTRING::from(format!(".{e}"));
+    unsafe { AssocQueryStringW(ASSOCF_NONE, ASSOCSTR_PROGID, &ending, None, Some(PWSTR(b.as_mut_ptr())), &mut n) }
+        .ok()
+        .ok()?;
+    let class = String::from_utf16_lossy(&b[..(n as usize).saturating_sub(1).min(b.len())]);
+    // This is what Windows says for a file that nothing opens.
+    Some(class).filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("Unknown"))
+}
+
+type Chosen = Vec<(&'static str, Option<String>)>;
+
+/// Windows takes nearly a millisecond for each, so several are asked at once.
+fn all_chosen() -> Chosen {
+    let all: Vec<_> = endings().into_iter().map(|(_, e)| e).collect();
+    std::thread::scope(|s| {
+        let ask = |part: &[&'static str]| part.iter().map(|e| (*e, chosen(e))).collect::<Chosen>();
+        let parts: Vec<_> = all.chunks(128).map(|part| s.spawn(move || ask(part))).collect();
+        parts.into_iter().flat_map(|p| p.join().unwrap_or_default()).collect()
+    })
+}
+
+/// Which icon each class for more than one ending gets. Windows keeps a choice as it was made, and only the person can
+/// make it again. So a class that is used for one ending gets the icon of that ending, and else the one of the kind.
+fn older(chosen: &Chosen) -> Vec<(String, String)> {
+    let kinds = files::all_endings().into_iter().map(|(k, _)| class_of(k));
+    let mut all: Vec<(String, Vec<&str>)> = kinds.chain([OPEN_WITH.into()]).map(|c| (c, vec![])).collect();
+    for (e, class) in chosen {
+        if let Some(class) = class
+            && let Some(c) = all.iter_mut().find(|c| c.0.eq_ignore_ascii_case(class))
+        {
+            c.1.push(e);
+        }
+    }
+    let name = |class: &str, used: &[&str]| match used {
+        [one] => one.to_string(),
+        _ if class == OPEN_WITH => "KIND-Any".into(),
+        _ => class.replace("OddViewer.", "KIND-"),
+    };
+    all.into_iter().map(|(c, used)| (name(&c, &used), c)).map(|(n, c)| (c, n)).collect()
+}
+
+fn sign_older(chosen: &Chosen) {
+    for (class, name) in older(chosen) {
+        sign(&class, &name);
+    }
+}
+
+/// Somebody may have given one more kind of file to a class that had the icon of another. Asked after a file is opened.
+pub fn look_again(e: &str) {
+    let Some(class) = chosen(e) else { return };
+    let shared = class.eq_ignore_ascii_case(OPEN_WITH)
+        || files::all_endings().iter().any(|(k, _)| class_of(*k).eq_ignore_ascii_case(&class));
+    if !shared || !is_there() {
+        return;
+    }
+    let is = text(&format!("{CLASSES}\\{class}\\DefaultIcon")).unwrap_or_default();
+    let ends = |name: &str| icon(name).is_some_and(|n| is.ends_with(&format!(",-{n}")));
+    let plain = ends("KIND-Any")
+        || files::all_endings().iter().any(|(k, _)| ends(&class_of(*k).replace("OddViewer.", "KIND-")));
+    if !ends(e) && !plain {
+        sign_older(&all_chosen());
+        tell();
+    }
 }
 
 pub fn remove() {
@@ -146,6 +223,12 @@ pub fn remove() {
             forget(e, &name);
             forget(e, &format!("OddViewer.{e}"));
             drop_key(&format!("{CLASSES}\\OddViewer.{e}"));
+            let ending = format!("{CLASSES}\\.{e}");
+            if text(&ending).is_some_and(|c| c.eq_ignore_ascii_case(&format!("OddViewer.{e}"))) {
+                unsafe {
+                    let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(ending), w!(""));
+                }
+            }
         }
     }
     tell();
@@ -239,5 +322,23 @@ mod tests {
             assert!(icon(&class_of(kind).replace("OddViewer.", "KIND-")).is_some());
         }
         assert!(icon("KIND-Any").is_some());
+    }
+
+    #[test]
+    fn a_class_for_one_ending_has_its_icon() {
+        let set = |e: &str| match e {
+            "mid" => Some(OPEN_WITH.to_string()),
+            "mp3" => Some("OddViewer.Sound".into()),
+            "txt" | "html" => Some("OddViewer.Text".into()),
+            "zip" => Some("Another.App".into()),
+            _ => None,
+        };
+        let all = older(&endings().into_iter().map(|(_, e)| (e, set(e))).collect());
+        let of = |class: &str| all.iter().find(|a| a.0 == class).unwrap().1.clone();
+        assert_eq!(of(OPEN_WITH), "mid");
+        assert_eq!(of("OddViewer.Sound"), "mp3");
+        assert_eq!(of("OddViewer.Text"), "KIND-Text");
+        assert_eq!(of("OddViewer.Archive"), "KIND-Archive");
+        assert!(all.iter().all(|a| icon(&a.1).is_some()));
     }
 }
