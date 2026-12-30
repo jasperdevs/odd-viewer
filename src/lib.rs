@@ -2,6 +2,7 @@
 
 mod app;
 mod archive;
+mod captions;
 pub mod commands;
 mod doc;
 mod files;
