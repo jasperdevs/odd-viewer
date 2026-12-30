@@ -98,6 +98,14 @@ const ROWS: &[Row] = &[
     row(
         0,
         "Startup",
+        icons::PICTURE,
+        "Preview with Space",
+        "Space shows the file you chose in the Explorer. A small part of OddViewer starts with Windows for it.",
+        Switch("space-preview"),
+    ),
+    row(
+        0,
+        "Startup",
         icons::WINDOW,
         "One window",
         "A file you open takes the place of the one before.",

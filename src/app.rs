@@ -262,6 +262,12 @@ pub struct App {
     frame_mouse: (i32, i32),
     /// The window was made larger for the gallery, and takes the shape of the next picture again.
     pub from_gallery: bool,
+    /// It was made larger for it.
+    grown: bool,
+    /// Space in the Explorer has opened it, so Space closes it and the arrows go to the next file of any kind.
+    pub peek: bool,
+    /// Somebody has clicked or written in it, so in a text the keys are for writing again.
+    pub touched: bool,
     /// The songs of the folder, mixed.
     pub any_order: Vec<PathBuf>,
     pub over_since: Option<Instant>,
@@ -324,7 +330,7 @@ fn give(w: HWND, path: &Path, tab: bool) -> bool {
     }
 }
 
-pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: Instant) -> Result<()> {
+pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: bool, started: Instant) -> Result<()> {
     let card = Gfx::begin();
     crate::testing::seen("");
     unsafe {
@@ -478,6 +484,9 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             held: false,
             frame_mouse: (0, 0),
             from_gallery: false,
+            grown: false,
+            peek,
+            touched: false,
             any_order: vec![],
             over_since: None,
             was_max: show == SW_SHOWMAXIMIZED,
@@ -884,6 +893,8 @@ impl App {
                     if c.dwData == 2 && (!self.takes_tabs() || self.question.is_some()) {
                         return Some(LRESULT(0));
                     }
+                    // Now it is a window like any other.
+                    self.peek = false;
                     if !self.take_as_tabs(std::slice::from_ref(&path)) {
                         self.back.clear();
                         self.open(path);
@@ -1491,6 +1502,7 @@ impl App {
     fn read_folder(&mut self, path: PathBuf) {
         let folder = path.parent().map(|p| p.to_owned());
         self.folder_changed = None;
+        let all = self.peek;
         let _ = std::thread::Builder::new().name("folder".into()).spawn(move || unsafe {
             if path.is_dir() {
                 return;
@@ -1504,12 +1516,12 @@ impl App {
                 });
             }
             let kind = files::kind_by_name(&path).unwrap_or_else(|| files::kind(&path));
-            let list = files::beside(&path, kind);
+            let list = files::beside(&path, kind, all);
             let (f, l) = (folder.clone(), list);
             post(move |a| a.take_list(f, l));
             // Explorer knows a better order, but takes longer.
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-            if let Some(l) = files::explorer_order(&path, kind) {
+            if let Some(l) = files::explorer_order(&path, kind, all) {
                 post(move |a| a.take_list(folder, l));
             }
             CoUninitialize();
@@ -1542,7 +1554,7 @@ impl App {
 
     pub fn step(&mut self, by: i32) {
         // From song to song, and not to the picture of the cover between them.
-        if self.kind == Kind::Audio {
+        if self.kind == Kind::Audio && !self.peek {
             if !self.step_song(by, self.s.yes("around")) && self.list.len() > 1 {
                 self.say(if by < 0 { "This is the first one" } else { "This is the last one" });
             }
@@ -1667,6 +1679,7 @@ impl App {
     }
 
     fn press(&mut self, px: i32, py: i32) {
+        self.touched = true;
         let s = self.scale();
         let (x, y) = (px as f32 / s, py as f32 / s);
         self.last_mouse = Instant::now();
@@ -1849,6 +1862,9 @@ impl App {
             self.ui.typed.push(Typed::Key(key, m.shift, m.ctrl));
             // Letters come as letters. Only what does something is a key.
             return m.ctrl || !(0x20..=0x5a).contains(&key) || (0x21..=0x2e).contains(&key);
+        }
+        if self.peek && !(m.ctrl || m.alt || m.shift) && self.peek_key(k, again) {
+            return true;
         }
         if self.view.as_ref().is_some_and(|v| v.edits()) && !self.ui.in_field() && !self.ui.ring {
             // Some keyboards write signs with Ctrl and Alt together.
@@ -2576,7 +2592,7 @@ impl App {
         }
         self.see_size();
         let room = room_of(Some(self.kind));
-        let new = room != self.room || self.set.is_none();
+        let new = room != self.room || self.set.is_none() || std::mem::take(&mut self.grown);
         if room != self.room {
             if let Some(p) = self.place {
                 self.s.set(self.room, &p.write());
@@ -2612,6 +2628,7 @@ impl App {
         }
         self.see_size();
         let area = self.set.map_or(0.0, |s| s.1);
+        self.grown = true;
         let size = window::Size::Usual(((w as f32 / s).max(1100.0), (h as f32 / s).max(760.0)));
         self.set = Some((window::fit(self.hwnd, size, window::outer(self.hwnd)), area));
     }

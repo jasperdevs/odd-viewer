@@ -256,7 +256,8 @@ pub fn natural(a: &OsStr, b: &OsStr) -> std::cmp::Ordering {
 }
 
 /// What lies beside a file, in the order of names as Explorer has it.
-pub fn beside(path: &Path, kind: Kind) -> Vec<PathBuf> {
+/// With `all` of every kind, otherwise those that are looked at together.
+pub fn beside(path: &Path, kind: Kind, all_kinds: bool) -> Vec<PathBuf> {
     let Some(folder) = path.parent() else { return vec![] };
     let Ok(all) = std::fs::read_dir(if folder.as_os_str().is_empty() { Path::new(".") } else { folder }) else {
         return vec![];
@@ -268,7 +269,7 @@ pub fn beside(path: &Path, kind: Kind) -> Vec<PathBuf> {
             let hidden = e.metadata().is_ok_and(|m| m.is_dir() || m.file_attributes() & 6 != 0);
             let name = e.file_name();
             name == path.file_name().unwrap_or_default()
-                || (!hidden && kind_by_name(Path::new(&name)).is_some_and(|k| same_group(k, kind)))
+                || (!hidden && (all_kinds || kind_by_name(Path::new(&name)).is_some_and(|k| same_group(k, kind))))
         })
         .map(|e| e.file_name())
         .collect();
@@ -277,7 +278,7 @@ pub fn beside(path: &Path, kind: Kind) -> Vec<PathBuf> {
 }
 
 /// The order of the Explorer window that shows this file: by date, by size, or the result of a search.
-pub fn explorer_order(path: &Path, kind: Kind) -> Option<Vec<PathBuf>> {
+pub fn explorer_order(path: &Path, kind: Kind, all_kinds: bool) -> Option<Vec<PathBuf>> {
     unsafe {
         let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_ALL).ok()?;
         let name = path.file_name()?;
@@ -309,7 +310,7 @@ pub fn explorer_order(path: &Path, kind: Kind) -> Option<Vec<PathBuf>> {
                         if p.file_name() == Some(name) && p == path {
                             here = true;
                             out.push(p);
-                        } else if kind_by_name(&p).is_some_and(|k| same_group(k, kind)) {
+                        } else if all_kinds && p.is_file() || kind_by_name(&p).is_some_and(|k| same_group(k, kind)) {
                             out.push(p);
                         }
                     }

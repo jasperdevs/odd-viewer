@@ -546,10 +546,23 @@ impl Painter {
 
     /// Dark at the top and nothing at the bottom, so that white words can be read over any picture.
     pub fn shade(&self, r: Rect, most: f32) {
-        let n = r.h as i32;
-        for i in 0..n {
-            let left = 1.0 - i as f32 / n as f32;
-            self.fill(rect(r.x, r.y + i as f32, r.w, 1.0), crate::theme::BLACK.alpha(most * left * left));
+        // In one piece. Made of thin lines, it has stripes on a screen where a unit is not a whole number of points.
+        let stops: [D2D1_GRADIENT_STOP; 9] = std::array::from_fn(|i| {
+            let at = i as f32 / 8.0;
+            let a = most * (1.0 - at) * (1.0 - at) * self.opacity.get();
+            D2D1_GRADIENT_STOP { position: at, color: D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a } }
+        });
+        let line = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+            startPoint: Vector2 { X: r.x, Y: r.y },
+            endPoint: Vector2 { X: r.x, Y: r.bottom() },
+        };
+        unsafe {
+            let to: &ID2D1RenderTarget = &self.dc;
+            if let Ok(all) = to.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
+                && let Ok(brush) = to.CreateLinearGradientBrush(&line, None, &all)
+            {
+                self.dc.FillRectangle(&r.d2d(), &brush);
+            }
         }
     }
 

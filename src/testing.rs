@@ -122,6 +122,12 @@ impl Test {
                 }
                 "hold" => drop(a.key(code("space"), Mods::default(), false)),
                 "let-go" => a.key_up(code("space")),
+                // The way it really comes, with the letter that Windows makes of it.
+                "press" => unsafe {
+                    use windows::Win32::Foundation::{LPARAM, WPARAM};
+                    use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_KEYDOWN};
+                    let _ = PostMessageW(Some(a.hwnd), WM_KEYDOWN, WPARAM(code(rest) as usize), LPARAM(0x0039_0001));
+                },
                 "type" => a.type_text(rest),
                 "move" => a.mouse("move", px(n[0]), px(n[1])),
                 "down" => a.mouse("press", px(n[0]), px(n[1])),

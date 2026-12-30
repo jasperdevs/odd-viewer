@@ -13,6 +13,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("bar", "rests", &["rests", "always"]),
     ("click-away", "yes", &["yes", "no"]),
     ("on-top", "yes", &["yes", "no"]),
+    ("space-preview", "no", &["yes", "no"]),
     ("one-window", "no", &["yes", "no"]),
     ("tabs", "yes", &["yes", "no"]),
     ("around", "yes", &["yes", "no"]),
@@ -146,9 +147,11 @@ impl Settings {
         if good.is_empty() && text.trim() != "{}" {
             return false;
         }
+        let before = self.yes(crate::peek::SETTING);
         self.values = good;
         self.changed += 1;
         self.save();
+        self.follow(before);
         true
     }
 
@@ -167,6 +170,14 @@ impl Settings {
         self.text(name).parse().unwrap_or(0.0)
     }
 
+    /// Something outside of the window belongs to this one, and has to follow it.
+    fn follow(&self, before: bool) {
+        let now = self.yes(crate::peek::SETTING);
+        if now != before {
+            crate::peek::set(now);
+        }
+    }
+
     pub fn set(&mut self, name: &str, value: &str) -> bool {
         if !allowed(name, value) {
             return false;
@@ -174,9 +185,11 @@ impl Settings {
         if self.text(name) != value {
             // Another window may have changed something else in the meantime.
             self.look_again();
+            let before = self.yes(crate::peek::SETTING);
             self.values.insert(name.to_string(), value.to_string());
             self.changed += 1;
             self.save();
+            self.follow(before);
         }
         true
     }
@@ -192,9 +205,11 @@ impl Settings {
     }
 
     pub fn reset(&mut self) {
+        let before = self.yes(crate::peek::SETTING);
         self.values.retain(|k, _| is_quiet(k));
         self.changed += 1;
         self.save();
+        self.follow(before);
     }
 
     pub fn place_of(&self, path: &Path) -> f64 {

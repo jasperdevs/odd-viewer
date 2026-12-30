@@ -260,7 +260,7 @@ fn name(file: &Path, wish: &Wish) -> Option<String> {
     let m = std::fs::metadata(file).ok()?;
     let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let path = std::path::absolute(file).ok()?.to_string_lossy().to_lowercase();
-    let song = if wish.song { "|song 2" } else { "" };
+    let song = if wish.song { "|song 3" } else { "" };
     let all = format!("{path}|{}|{time}|{}{song}", m.len(), wish.track.unwrap_or(0));
     Some(format!("{:x}", Sha256::digest(all))[..24].to_string())
 }
@@ -625,6 +625,10 @@ fn hear(words: &[OsString]) -> Result<(), String> {
         }
     }
     let mut heard = 0.0;
+    // A song is short and has to be heard as a whole: the end alone can sound as if nobody sings in it. Parts that
+    // come after this moment go first.
+    w.first = from;
+    let from = if song { 0.0 } else { from };
     let mut one = |from: f64, to: Option<f64>, quick: bool| -> Result<(), String> {
         let mut s = Sound::open(Path::new(file), Path::new(sound), &track, from, to)?;
         // A short piece first, so that the first line is there at once.
@@ -942,6 +946,10 @@ struct Whisper {
     card: bool,
     /// The one that writes the words of a song, when this one has found that somebody sings.
     large: Option<Large>,
+    /// Somebody sang in it before.
+    sang: bool,
+    /// Where the song is played now.
+    first: f64,
     to: Box<Saying>,
 }
 
@@ -1134,6 +1142,8 @@ impl Whisper {
                 big,
                 card,
                 large: None,
+                sang: false,
+                first: 0.0,
                 to,
             })
         }
@@ -1191,7 +1201,10 @@ impl Whisper {
             self.language = l;
         }
         self.params.language = self.language.as_ptr();
-        for r in together(speech, 2 * RATE as usize) {
+        let mut parts = together(speech, 2 * RATE as usize);
+        // Outside of songs `first` is 0, and nothing changes its place.
+        parts.sort_by_key(|r| at + r.end as f64 / RATE <= self.first && self.to.song);
+        for r in parts {
             let part = &sound[r.clone()];
             self.to.at = (at + r.start as f64 / RATE, at + r.end as f64 / RATE);
             self.params.new_segment_data = &mut *self.to as *mut Saying as *mut c_void;
@@ -1268,7 +1281,7 @@ impl Whisper {
         self.params.language = self.language.as_ptr();
         let Some(large) = self.large.take() else { return self.write_song(sound, at, clear) };
         // The large model makes up words for music without any. The small one does not, so it is asked first.
-        if speech <= 5 * RATE as usize && !self.sings(sound)? {
+        if speech <= 5 * RATE as usize && !self.sang && !self.sings(sound)? {
             self.large = Some(large);
             return Ok(());
         }
@@ -1279,6 +1292,8 @@ impl Whisper {
                 _ => return self.write_song(sound, at, clear),
             },
         };
+        self.sang = true;
+        w.first = self.first;
         w.language = self.language.clone();
         w.params.language = w.language.as_ptr();
         let done = w.write_song(sound, at, clear);
@@ -1286,8 +1301,15 @@ impl Whisper {
         done
     }
 
-    fn write_song(&mut self, sound: &[f32], at: f64, clear: Vec<Range<usize>>) -> Result<(), String> {
+    fn write_song(&mut self, sound: &[f32], at: f64, mut clear: Vec<Range<usize>>) -> Result<(), String> {
         self.to.found.clear();
+        let first = self.first;
+        clear.sort_by_key(|r| at + r.end as f64 / RATE <= first);
+        let gaps = |found: &[(f64, f64)], from, to| {
+            let mut all = gaps(found, from, to);
+            all.sort_by_key(|g| g.1 <= first);
+            all
+        };
         let place = |t: f64| (((t - at) * RATE) as usize).min(sound.len());
         let end = at + sound.len() as f64 / RATE;
         // Where a voice is clear the times are best, then everything else.

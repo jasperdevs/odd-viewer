@@ -35,6 +35,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 
 | | | In the terminal |
 |---|---|---|
+| Preview with Space | Space shows the file you chose in the Explorer. A small part of OddViewer starts with Windows for it. | `space-preview` |
 | One window | A file you open takes the place of the one before. | `one-window` |
 | Tabs | Text, documents, tables, and PDFs share one window. | `tabs` |
 | Close when you click away | A click outside closes the window. Not in full screen, with several tabs, or when something is not saved. | `click-away` |

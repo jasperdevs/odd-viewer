@@ -189,10 +189,6 @@ impl VideoView {
         self.zoom > 0.0
     }
 
-    fn tell_zoom(&mut self) {
-        self.tell(format!("{:.0}%", 2f64.powf(self.zoom) * 100.0));
-    }
-
     fn apply_zoom(&mut self) {
         let most = ((2f64.powf(self.zoom) - 1.0) / 2f64.powf(self.zoom) / 2.0).max(0.0);
         self.pan = (self.pan.0.clamp(-most, most), self.pan.1.clamp(-most, most));
@@ -705,7 +701,6 @@ impl View for VideoView {
             self.pan.0 += ((x / self.room.0.max(1.0)) as f64 - 0.5) * by;
             self.pan.1 += ((y / self.room.1.max(1.0)) as f64 - 0.5) * by;
             self.apply_zoom();
-            self.tell_zoom();
             return None;
         }
         if self.music.as_mut().is_some_and(|m| m.scroll(x, y, dy)) {
@@ -819,12 +814,10 @@ impl View for VideoView {
             Cmd::Zoom(by) => {
                 self.zoom = (self.zoom + by.log2() as f64).clamp(0.0, 4.0);
                 self.apply_zoom();
-                self.tell_zoom();
             }
             Cmd::Fit | Cmd::ZoomTo(_) => {
                 (self.zoom, self.pan) = (0.0, (0.0, 0.0));
                 self.apply_zoom();
-                self.tell_zoom();
             }
             Cmd::SaveFrame => {
                 let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();

@@ -110,6 +110,7 @@ Names and what they can be:
   bar           rests, always
   click-away    yes, no
   on-top        yes, no
+  space-preview yes, no
   one-window    yes, no
   tabs          yes, no
   around        yes, no

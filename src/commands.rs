@@ -11,7 +11,7 @@ pub fn run() -> Option<i32> {
     if crate::update::called_by_setup() {
         return None;
     }
-    if let Some(code) = crate::captions::called().or_else(crate::shrink::called) {
+    if let Some(code) = crate::captions::called().or_else(crate::shrink::called).or_else(crate::peek::called) {
         return Some(code);
     }
     let mut args = std::env::args_os().skip(1);
@@ -34,11 +34,14 @@ pub fn run() -> Option<i32> {
         crate::register::choose();
         return None;
     }
-    if settings || first.as_deref() == Some("--".as_ref()) {
+    // From the Explorer, with Space.
+    let peek = first.as_deref() == Some(crate::peek::SHOW.as_ref());
+    if peek || settings || first.as_deref() == Some("--".as_ref()) {
         first = args.next();
     }
     let paths: Vec<PathBuf> = first.into_iter().chain(args).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
     if test.is_none()
+        && !peek
         && let [p] = &paths[..]
     {
         let s = crate::settings::Settings::load();
@@ -47,5 +50,5 @@ pub fn run() -> Option<i32> {
             return None;
         }
     }
-    crate::app::run(paths, test, settings, started).err().map(|_| 1)
+    crate::app::run(paths, test, settings, peek, started).err().map(|_| 1)
 }

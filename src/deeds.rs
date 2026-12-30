@@ -10,6 +10,8 @@ use crate::views::video::VideoView;
 use std::hash::{BuildHasher, RandomState};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::WindowsAndMessaging::{MSG, PM_REMOVE, PeekMessageW, WM_CHAR};
 
 const IN_ARCHIVE: &str = "This file is inside an archive";
 
@@ -63,8 +65,48 @@ impl App {
         self.view.as_mut()?.as_any().downcast_mut()
     }
 
+    /// The keys that are different in a preview from the Explorer.
+    pub fn peek_key(&mut self, k: VIRTUAL_KEY, again: bool) -> bool {
+        let cuts = self.picture().is_some_and(|v| v.crop.is_some());
+        if self.in_gallery().is_some() || cuts || self.question.is_some() || self.ui.ring {
+            return false;
+        }
+        if self.view.as_ref().is_some_and(|v| v.edits()) {
+            // Whoever begins to write goes on writing.
+            self.touched |= matches!(k.0, 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2) || k == VK_RETURN;
+            if self.touched {
+                return false;
+            }
+        }
+        if k == VK_SPACE {
+            // Windows has already made a letter of it, and that would be written into a text.
+            let mut m = MSG::default();
+            let _ = unsafe { PeekMessageW(&mut m, Some(self.hwnd), WM_CHAR, WM_CHAR, PM_REMOVE) };
+        }
+        let by = match k {
+            VK_SPACE if again => return true,
+            VK_SPACE => {
+                self.run(Cmd::Close);
+                return true;
+            }
+            VK_LEFT | VK_UP => -1,
+            VK_RIGHT | VK_DOWN => 1,
+            _ => return false,
+        };
+        if !(again && self.pending.is_some()) {
+            self.run(Cmd::Step(by));
+        }
+        true
+    }
+
     pub fn has_gallery(&self) -> bool {
-        matches!(self.kind, Kind::Picture | Kind::Video) && self.path.is_some() && self.list.len() > 1
+        // One photo is enough. Beside a song there may be some, too.
+        self.path.is_some()
+            && match self.kind {
+                Kind::Picture | Kind::Video => true,
+                Kind::Audio => self.list.iter().any(|p| crate::views::gallery::belongs(p)),
+                _ => false,
+            }
     }
 
     /// All photos and videos at once, and from there back to the one before.
@@ -73,9 +115,14 @@ impl App {
             return self.leave_gallery(None);
         }
         if !self.has_gallery() {
+            if self.path.is_some() {
+                self.say("There are no photos or videos to show here");
+            }
             return;
         }
-        let v = GalleryView::new(&self.list, self.path.as_deref());
+        // The folder may still be being read. What is found comes in later.
+        let own: Vec<PathBuf> = self.path.iter().cloned().collect();
+        let v = GalleryView::new(if self.list.is_empty() { &own } else { &self.list }, self.path.as_deref());
         self.slides_end();
         self.leave_view();
         // What is still being read would take its place.
@@ -268,7 +315,7 @@ impl App {
 
     /// When a song is over the next one begins.
     pub fn go_on_playing(&mut self) {
-        if self.kind != Kind::Audio || self.pending.is_some() || self.pressed || !self.s.yes("next-song") {
+        if self.peek || self.kind != Kind::Audio || self.pending.is_some() || self.pressed || !self.s.yes("next-song") {
             return;
         }
         let over = self.view.as_mut().is_some_and(|v| v.as_any().downcast_ref::<VideoView>().is_some_and(|v| v.over()));

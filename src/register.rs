@@ -205,7 +205,21 @@ pub fn look_again(e: &str) {
     }
 }
 
+/// OddViewer starts with Windows and this word, or no longer.
+pub fn start_with_windows(word: Option<&str>) {
+    const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    match (word, std::env::current_exe()) {
+        (Some(w), Ok(exe)) => {
+            put(RUN, "OddViewer", &format!("\"{}\" {w}", exe.display()));
+        }
+        _ => unsafe {
+            let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(RUN), w!("OddViewer"));
+        },
+    }
+}
+
 pub fn remove() {
+    crate::peek::set(false);
     set_command(false);
     drop_key("Software\\OddViewer");
     drop_key(&format!("{CLASSES}\\Applications\\OddViewer.exe"));

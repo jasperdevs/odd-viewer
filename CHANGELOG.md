@@ -29,7 +29,8 @@
 - Take everything out of an archive with Extract. It goes into a new folder beside it, and nothing is written over
 - PDFs and books open where you stopped reading
 - Crop photos: press C, pull the edges, or choose a shape such as 16:9. Save a copy, or replace the file. The one before goes to the Recycle Bin
-- A gallery of all photos and videos in the folder: the button at the upper left, or G
+- A gallery of all photos and videos in the folder: the button at the upper left, or G. It also works from a song
+- Preview files from the Explorer: choose one and press Space. Space or Esc closes it, and the arrows go to the next file. It is off until you turn it on in Settings
 - When a song ends, the next one in the folder starts. Shuffle plays them in any order. A setting turns it off
 - Rename a file with F2
 - Copy the words in a photo or a screenshot with T. Windows reads them on your PC. In the terminal it is `oddviewer text photo.jpg`
@@ -52,11 +53,13 @@
 ### Fixed
 
 - Zooming out stops at the whole picture
-- Every step of the wheel is as large as the one before, and the size is there in words for a moment
+- Every step of the wheel is as large as the one before
 - With the details open, a photo gets larger where the mouse is, and not a little above it
 - When the window gets another size, the part of the photo you look at stays in the middle
 - Next and Previous in a song go to a song, and not to the picture of its cover
 - A thin line at the edges of the window
+- Lyrics go on to the end of the song, also when you turn them on in the middle of it
+- No more stripes in the dark part behind the name at the top
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go
 - The back button of the mouse leaves a folder or an archive

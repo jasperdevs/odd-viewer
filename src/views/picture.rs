@@ -50,8 +50,6 @@ pub struct PictureView {
     /// Where the picture has its place in the window.
     origin: (f32, f32),
     pub crop: Option<crate::views::crop::Crop>,
-    /// The size was changed. For a moment it is there in words.
-    told: Option<Instant>,
 }
 
 /// A part of a drawing, drawn again so that it is sharp.
@@ -94,7 +92,6 @@ impl PictureView {
             first: true,
             origin: (0.0, 0.0),
             crop: None,
-            told: None,
         }
     }
 
@@ -183,13 +180,11 @@ impl PictureView {
         if self.to <= fit * 1.001 && by < 1.0 && now >= fit {
             (self.to, self.mode) = (fit, Mode::Fit);
         }
-        self.told = Some(Instant::now());
     }
 
     /// A double-click: close up where it was, and the next time back to the whole picture.
     fn close_up_at(&mut self, x: f32, y: f32) {
         let fit = self.fit();
-        self.told = Some(Instant::now());
         if self.to > fit * 1.01 {
             self.zoom_at(fit, x, y);
             return self.mode = Mode::Fit;
@@ -225,21 +220,6 @@ impl PictureView {
         if self.crop.take().is_some() {
             (self.mode, self.anchor) = (Mode::Fit, None);
         }
-    }
-
-    /// How large it is now, for a moment after that has changed.
-    fn tell_size(&mut self, st: &mut Stage) {
-        if self.told.is_some_and(|t| t.elapsed().as_millis() >= 900) {
-            self.told = None;
-        }
-        if self.told.is_none() {
-            return;
-        }
-        let words = percent(self.to);
-        let w = st.pen.g.width(&words, STRONG) + 32.0;
-        let r = rect((st.area.x + (st.area.w - w) / 2.0).round(), st.area.y + 16.0, w, 36.0);
-        st.pen.p.round(r, 8.0, st.pen.t.popup);
-        st.pen.p.text(st.pen.g, &words, STRONG, r, Align::Center, st.pen.t.text);
     }
 
     fn middle(&self) -> (f32, f32) {
@@ -554,8 +534,6 @@ impl View for PictureView {
                 let (x, y) = self.inside(st.pen.ui.x, st.pen.ui.y);
                 st.pen.ui.cursor = c.cursor(x, y, self.near());
             }
-        } else if !st.s.yes("photo-bar") {
-            self.tell_size(st);
         }
         if self.crop.is_none() && self.is_zoomed() && st.pen.ui.hot == 0 {
             st.pen.ui.cursor = if self.grab.is_some() { Cursor::Move } else { Cursor::Hand };
@@ -679,11 +657,9 @@ impl View for PictureView {
                 0x30 => {
                     self.zoom_at(self.fit(), mx, my);
                     self.mode = Mode::Fit;
-                    self.told = Some(Instant::now());
                 }
                 0x31 => {
                     self.zoom_at(1.0, mx, my);
-                    self.told = Some(Instant::now());
                 }
                 _ => return false,
             }
@@ -710,12 +686,10 @@ impl View for PictureView {
             Cmd::Zoom(by) => self.zoom_by(*by, mx, my),
             Cmd::ZoomTo(z) => {
                 self.zoom_at(*z, mx, my);
-                self.told = Some(Instant::now());
             }
             Cmd::Fit => {
                 // Pressed twice, it goes to the real size and back.
                 self.mode = Mode::Fit;
-                self.told = Some(Instant::now());
                 self.anchor =
                     Some((mx, my, (mx - self.place.x) / self.place.zoom, (my - self.place.y) / self.place.zoom));
             }
@@ -806,9 +780,8 @@ impl View for PictureView {
     }
 
     fn moves(&self) -> Option<f64> {
-        let told = self.told.map(|t| 0.91 - t.elapsed().as_secs_f64().min(0.9));
         if self.picture.moving.is_none() || self.paused {
-            return told;
+            return None;
         }
         Some(self.frame.as_ref().map_or(0.0, |f| f.2.saturating_sub(f.1.elapsed()).as_secs_f64()))
     }

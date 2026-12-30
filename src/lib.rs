@@ -17,6 +17,7 @@ mod more;
 mod mpv;
 mod ocr;
 mod pdf;
+mod peek;
 mod picture;
 mod preview;
 mod register;
