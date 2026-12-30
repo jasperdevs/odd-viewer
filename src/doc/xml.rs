@@ -125,7 +125,10 @@ pub fn read(s: &str, web: bool) -> Node {
             name.make_ascii_lowercase();
             // A paragraph ends where the next one begins.
             let ends: &[&str] = match name.as_str() {
-                "p" | "div" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "pre" | "blockquote" => &["p"],
+                "p" | "div" | "ul" | "ol" | "table" | "h1" | "h2" | "h3" | "h4" | "pre" | "blockquote" => {
+                    &["p", "head"]
+                }
+                "body" => &["head"],
                 "li" => &["li", "p"],
                 "tr" => &["td", "th", "tr"],
                 "td" | "th" => &["td", "th"],
@@ -135,12 +138,15 @@ pub fn read(s: &str, web: bool) -> Node {
                 close(&mut open);
             }
         }
-        let node = Node { name, attrs: attrs(&tag[cut..]), ..Default::default() };
+        let mut node = Node { name, attrs: attrs(&tag[cut..]), ..Default::default() };
+        if web {
+            node.attrs.iter_mut().for_each(|a| a.0.make_ascii_lowercase());
+        }
         let void = web && VOID.contains(&node.name.as_str());
         if web && matches!(node.name.as_str(), "script" | "style" | "title") {
             let end = format!("</{}", node.name);
-            let low = s[at..].to_ascii_lowercase();
-            at = low.find(&end).map_or(b.len(), |i| at + i);
+            let is = |i: &usize| b.get(*i..*i + end.len()).is_some_and(|t| t.eq_ignore_ascii_case(end.as_bytes()));
+            at = memchr::memchr_iter(b'<', &b[at..]).map(|i| at + i).find(is).unwrap_or(b.len());
             continue;
         }
         // Deeper than any person nests. Without an end it would use up the memory for calls.

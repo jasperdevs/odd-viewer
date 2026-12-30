@@ -52,7 +52,10 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
         (As::Bytes, _) => ready(bytes()?),
         (As::Text, _) | (_, Kind::Text) if about.len() > MOST_TEXT => ready(bytes()?),
         (As::Text, _) | (_, Kind::Text) => text(),
-        (_, Kind::Document) => ready(document::DocumentView::new(crate::doc::read(path)?)),
+        (_, Kind::Document) => match crate::doc::read(path) {
+            Err(_) if crate::more::better_as_text(path) => text(),
+            made => ready(document::DocumentView::new(made?)),
+        },
         (_, Kind::Pdf) => ready(pdf::PdfView::new(path, None)?),
         (_, Kind::Font) => ready(font::FontView::new(read(path)?)?),
         (_, Kind::Model) => ready(model::ModelView::new(crate::model::read(path)?)),

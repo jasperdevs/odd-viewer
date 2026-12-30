@@ -168,10 +168,11 @@ impl View for GridView {
         let font = Font { size: 14.0 * z, ..TEXT };
         let small = Font { size: 12.0 * z, ..TEXT };
         if self.form != (self.now, z) {
-            // What the first rows need says how wide the columns are.
+            // What the first rows and the last few need says how wide the columns are.
             let n = self.sheet().width().min(16384);
             let mut w = vec![40.0 * z; n];
-            for i in 0..self.sheet().height().min(120) {
+            let high = self.sheet().height();
+            for i in (0..high.min(120)).chain(high.saturating_sub(4).max(120)..high) {
                 for (c, cell) in self.sheet().row(i).iter().enumerate().take(n.min(200)) {
                     let long = cell.lines().next().unwrap_or("");
                     let long: String = long.chars().take(80).collect();
@@ -451,7 +452,7 @@ impl View for GridView {
 
     fn menu(&self) -> Vec<Item> {
         let mut m = vec![item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find)];
-        if self.first() == 1 {
+        if matches!(self.sheet(), Sheet::Rows { .. }) {
             m.push(item(icons::CODE, "Show it as text", "", Cmd::AsText));
         }
         m

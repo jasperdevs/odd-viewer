@@ -6,7 +6,22 @@ use std::path::Path;
 
 pub enum Sheet {
     Cells(calamine::Range<Data>),
-    Rows { data: Vec<u8>, starts: Vec<u32>, cut: u8, wide: usize },
+    Rows {
+        data: Vec<u8>,
+        starts: Vec<u32>,
+        cut: u8,
+        wide: usize,
+    },
+    /// Read from the file only when it is looked at.
+    Far(Box<dyn Far>),
+}
+
+/// A table that is too large for the memory. Row 0 are the names of the columns.
+pub trait Far: Send + Sync {
+    fn height(&self) -> usize;
+    fn width(&self) -> usize;
+    fn row(&self, i: usize) -> Vec<String>;
+    fn is_number(&self, i: usize, c: usize) -> bool;
 }
 
 /// Which row starts where. A row can go over several lines when it is in quotes.
@@ -75,6 +90,7 @@ impl Sheet {
                     starts.len()
                 }
             }
+            Sheet::Far(f) => f.height(),
         }
     }
 
@@ -82,6 +98,7 @@ impl Sheet {
         match self {
             Sheet::Cells(r) => r.end().map_or(0, |e| e.1 as usize + 1),
             Sheet::Rows { wide, .. } => *wide,
+            Sheet::Far(f) => f.width(),
         }
     }
 
@@ -95,6 +112,7 @@ impl Sheet {
                 let b = starts.get(i + 1).map_or(data.len(), |b| *b as usize);
                 cells(data[a..b].strip_suffix(b"\n").unwrap_or(&data[a..b]), *cut)
             }
+            Sheet::Far(f) => f.row(i),
         }
     }
 
@@ -104,13 +122,14 @@ impl Sheet {
             Sheet::Cells(r) => r
                 .get_value((i as u32, c as u32))
                 .map(|v| matches!(v, Data::Int(_) | Data::Float(_) | Data::DateTime(_))),
+            Sheet::Far(f) => Some(f.is_number(i, c)),
             _ => None,
         }
     }
 
     /// In a file with commas the first row says what the columns are.
     pub fn has_head(&self) -> bool {
-        matches!(self, Sheet::Rows { .. })
+        !matches!(self, Sheet::Cells(_))
     }
 }
 
@@ -140,6 +159,9 @@ fn words(d: &Data) -> String {
 }
 
 pub fn read(path: &Path) -> Result<Vec<(String, Sheet)>, String> {
+    if let Some(all) = crate::more::table(path) {
+        return all;
+    }
     let ext = crate::files::ends_with(path);
     if ext == "csv" || ext == "tsv" {
         let data = std::fs::read(path).map_err(|e| crate::picture::decode::why(&e))?;
@@ -151,13 +173,22 @@ pub fn read(path: &Path) -> Result<Vec<(String, Sheet)>, String> {
     }
     let head = crate::files::head(path, 8).map_err(|e| crate::picture::decode::why(&e))?;
     let damaged = |_| crate::picture::decode::DAMAGED.to_string();
-    let mut book = calamine::open_workbook_auto(path).map_err(|e| {
+    if ext == "fods" {
+        let data = std::fs::read(path).map_err(|e| crate::picture::decode::why(&e))?;
+        let data = std::io::Cursor::new(crate::more::flat(&data).ok_or(crate::picture::decode::DAMAGED)?);
+        return sheets(calamine::Ods::new(data).map_err(|_| crate::picture::decode::DAMAGED.to_string())?);
+    }
+    let book = calamine::open_workbook_auto(path).map_err(|e| {
         if ext.starts_with("xlsx") && head.starts_with(b"\xd0\xcf\x11\xe0") {
             "It has a password. Open it in Excel to see it.".to_string()
         } else {
             damaged(e)
         }
     })?;
+    sheets(book)
+}
+
+fn sheets<R: std::io::Read + std::io::Seek, B: Reader<R>>(mut book: B) -> Result<Vec<(String, Sheet)>, String> {
     let mut out = vec![];
     for n in book.sheet_names() {
         let Ok(mut cells) = book.worksheet_range(&n) else { continue };

@@ -177,6 +177,7 @@ Both libraries are used as they are, and you can put your own build in their pla
 | [rustls-pki-types](https://github.com/rustls/pki-types) 1.16.0 | MIT OR Apache-2.0 |
 | [rustls-webpki](https://github.com/rustls/webpki) 0.103.17 | ISC |
 | [rustversion](https://github.com/dtolnay/rustversion) 1.0.23 | MIT OR Apache-2.0 |
+| [ruzstd](https://github.com/KillingSpark/zstd-rs) 0.9.1 | MIT |
 | [scopeguard](https://github.com/bluss/scopeguard) 1.2.0 | MIT OR Apache-2.0 |
 | [semver](https://github.com/dtolnay/semver) 1.0.28 | MIT OR Apache-2.0 |
 | [serde](https://github.com/serde-rs/serde) 1.0.230 | MIT OR Apache-2.0 |

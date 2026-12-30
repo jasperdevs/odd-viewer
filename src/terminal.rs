@@ -539,6 +539,7 @@ fn features() -> String {
     for (k, all) in files::all_endings() {
         s += &format!("| {} | {} |\n", name_of(k), all.join(" "));
     }
+    s += "\nOf programs (exe dll sys and others) and installers (msi) it says what they are and who made them, and of shortcuts (lnk) where they lead. It never starts or follows them.\n";
     s += "\n## What you can do, in the window and in the terminal\n\n| | Window | Terminal |\n|---|---|---|\n";
     for (what, window, command) in [
         ("Open files", "Ctrl+O, or drop them", "`oddviewer open FILE...`"),
