@@ -48,6 +48,16 @@ pub fn dress(hwnd: HWND, dark: bool, glass: bool) -> bool {
 }
 
 /// Windows lets a window grow and fade when it comes, goes, or fills the screen. Without that it is there at once.
+/// Over all other windows, or among them.
+pub fn stay_on_top(hwnd: HWND, on: bool) {
+    unsafe {
+        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) != on {
+            let to = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let _ = SetWindowPos(hwnd, Some(to), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+}
+
 pub fn moves_softly(hwnd: HWND, yes: bool) {
     let off = BOOL::from(!yes);
     unsafe {
@@ -213,6 +223,10 @@ impl Full {
             if on {
                 let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                 let _ = GetWindowPlacement(hwnd, &mut p);
+                // At the start it is not seen yet, and it must not be hidden again when it leaves full screen.
+                if !IsWindowVisible(hwnd).as_bool() {
+                    p.showCmd = SW_SHOWNORMAL.0 as u32;
+                }
                 self.before.set(p);
                 self.on.set(true);
                 let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -246,7 +260,7 @@ impl Full {
     }
 
     /// `own` is where the person put it, if it has the shape of a picture at the moment.
-    pub fn placement(&self, hwnd: HWND, own: Option<RECT>) -> String {
+    pub fn placement(&self, hwnd: HWND, own: Option<RECT>) -> Place {
         let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if self.on.get() {
             p = self.before.get();
@@ -263,19 +277,72 @@ impl Full {
             r = RECT { left: own.left + dx, top: own.top + dy, right: own.right + dx, bottom: own.bottom + dy };
         }
         let max = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
-        format!("{} {} {} {} {}", r.left, r.top, r.right - r.left, r.bottom - r.top, max as u8)
+        Place { r, max, full: self.on.get(), area: 0.0 }
+    }
+}
+
+/// Where a window was, and how.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Place {
+    pub r: RECT,
+    pub max: bool,
+    pub full: bool,
+    /// How large the picture was that the person made the window this large for. 0 if there was none.
+    pub area: f32,
+}
+
+impl Place {
+    pub fn read(saved: &str) -> Option<Place> {
+        let n: Vec<f64> = saved.split(' ').filter_map(|v| v.parse().ok()).collect();
+        let (&[x, y, w, h, how], more) = n.split_first_chunk::<5>()?;
+        let (x, y, w, h, how) = (x as i32, y as i32, w as i32, h as i32, how as i32);
+        let r = RECT { left: x, top: y, right: x.saturating_add(w), bottom: y.saturating_add(h) };
+        let area = more.first().map_or(0.0, |a| *a as f32);
+        (w > 200 && h > 150).then_some(Place { r, max: how & 1 == 1, full: how & 2 == 2, area })
+    }
+
+    pub fn write(&self) -> String {
+        let r = self.r;
+        let how = self.max as u8 + 2 * self.full as u8;
+        format!("{} {} {} {} {how} {}", r.left, r.top, r.right - r.left, r.bottom - r.top, self.area)
+    }
+
+    /// What is kept when the window closes. `sized` says that the person made it another size.
+    pub fn after(self, now: Place, sized: bool, grown: bool) -> Place {
+        if sized {
+            return now;
+        }
+        // It was only larger for this one large file. The next one gets the size that was chosen.
+        let r = if grown { self.r } else { now.r };
+        let area = if grown { self.area } else { self.area.max(now.area) };
+        Place { r, area, ..now }
+    }
+}
+
+/// So much larger that the size chosen for another one says nothing about it. From 480 to 1080 lines it is.
+pub fn much_larger(area: f32, before: f32) -> bool {
+    before > 0.0 && area > before * 4.1
+}
+
+/// The place a window gets that was never moved, if that is larger.
+pub fn roomy(now: RECT) -> RECT {
+    unsafe {
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromRect(&now, MONITOR_DEFAULTTONEAREST), &mut m);
+        let r = m.rcWork;
+        let (w, h) = ((r.right - r.left) * 66 / 100, (r.bottom - r.top) * 74 / 100);
+        if (w as i64 * h as i64) <= (now.right - now.left) as i64 * (now.bottom - now.top) as i64 {
+            return now;
+        }
+        let (x, y) = ((now.left + now.right - w) / 2, (now.top + now.bottom - h) / 2);
+        RECT { left: x, top: y, right: x + w, bottom: y + h }
     }
 }
 
 /// Puts it where it was. If that screen is gone, in the middle of the one with the pointer.
-pub fn put_back(hwnd: HWND, saved: &str) -> SHOW_WINDOW_CMD {
+pub fn put_back(hwnd: HWND, saved: Option<Place>) -> SHOW_WINDOW_CMD {
     unsafe {
-        let n: Vec<i32> = saved.split(' ').filter_map(|v| v.parse().ok()).collect();
-        if let [x, y, w, h, max] = n[..]
-            && w > 200
-            && h > 150
-        {
-            let r = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        if let Some(Place { r, max, .. }) = saved {
             let m = MonitorFromRect(&r, MONITOR_DEFAULTTONULL);
             if !m.is_invalid() {
                 let p = WINDOWPLACEMENT {
@@ -285,7 +352,7 @@ pub fn put_back(hwnd: HWND, saved: &str) -> SHOW_WINDOW_CMD {
                     ..Default::default()
                 };
                 let _ = SetWindowPlacement(hwnd, &p);
-                return if max == 1 { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
+                return if max { SW_SHOWMAXIMIZED } else { SW_SHOWNORMAL };
             }
         }
         middle(hwnd, None);
@@ -356,6 +423,28 @@ pub fn screen_profile(hwnd: HWND) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::view::Shape;
+
+    #[test]
+    fn a_place_is_kept_as_it_was() {
+        let r = RECT { left: -20, top: 5, right: 900, bottom: 700 };
+        let p = Place { r, max: true, full: true, area: 921600.0 };
+        assert_eq!(Place::read(&p.write()), Some(p));
+        // As the first version wrote it.
+        assert_eq!(Place::read("10 20 800 600 1").map(|p| (p.max, p.full, p.area)), Some((true, false, 0.0)));
+        assert_eq!(Place::read(""), None);
+        assert_eq!(Place::read("0 0 10 10 0"), None);
+    }
+
+    #[test]
+    fn one_large_file_does_not_change_the_size_that_was_chosen() {
+        let of = |w, area| Place { r: RECT { left: 0, top: 0, right: w, bottom: 400 }, area, ..Default::default() };
+        let (small, large) = (640.0 * 480.0, 3840.0 * 2160.0);
+        assert!(much_larger(large, small) && !much_larger(large, 1920.0 * 1080.0) && !much_larger(large, 0.0));
+        assert_eq!(of(500, small).after(of(1300, large), false, true), of(500, small));
+        assert_eq!(of(500, small).after(of(1300, large), true, true), of(1300, large));
+        // What was watched at that size and not changed was fine too.
+        assert_eq!(of(500, small).after(of(510, small * 2.0), false, false), of(510, small * 2.0));
+    }
 
     #[test]
     fn a_window_takes_the_shape_of_the_picture() {

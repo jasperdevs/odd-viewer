@@ -30,6 +30,10 @@ pub mod icons {
     pub const DELETE: char = '\u{E74D}';
     pub const MORE: char = '\u{E712}';
     pub const PLAY: char = '\u{E768}';
+    pub const PLAY_FULL: char = '\u{F5B0}';
+    pub const PAUSE_FULL: char = '\u{F8AE}';
+    pub const BEFORE: char = '\u{E892}';
+    pub const AFTER: char = '\u{E893}';
     pub const PAUSE: char = '\u{E769}';
     pub const VOLUME: char = '\u{E767}';
     pub const MUTE: char = '\u{E74F}';
@@ -323,7 +327,7 @@ impl Ui {
         self.fades.insert(id, v);
     }
 
-    fn tip(&mut self, id: Id, r: Rect, text: &str) {
+    pub fn tip(&mut self, id: Id, r: Rect, text: &str) {
         if self.tip_for == id && self.hot == id && !self.down && self.tip_since.elapsed().as_millis() > 500 {
             self.tip = Some((r, text.to_string()));
         }

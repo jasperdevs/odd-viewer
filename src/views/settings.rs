@@ -108,9 +108,10 @@ const ROWS: &[Row] = &[
         "Startup",
         icons::CLOSE,
         "Close when you click away",
-        "A click outside closes the window. Not in full screen, or when it stays on top.",
+        "A click outside closes the window. Not in full screen, or when something is not saved.",
         Switch("click-away"),
     ),
+    row(0, "Startup", icons::PIN, "Stay on top", "The window lies over all others.", Switch("on-top")),
     row(0, "Startup", icons::CODE, "Use in the terminal", "Type oddviewer in any new terminal.", State(Does::Terminal)),
     row(
         0,
@@ -474,6 +475,10 @@ fn make(g: Rc<Gfx>, what: What) -> Result<()> {
         )?;
         window::middle(hwnd, Some(size));
         let s = Settings::load();
+        // The viewer would lie over it otherwise.
+        if what == What::Settings && s.yes("on-top") {
+            window::stay_on_top(hwnd, true);
+        }
         let t = Theme::load(s.text("theme"));
         window::moves_softly(hwnd, s.yes("animations") && animations_wanted());
         window::dress(hwnd, t.dark, false);
@@ -831,6 +836,10 @@ impl Side {
     }
 
     fn restyle(&mut self) {
+        // Never taken back while it is open, because the viewer hears of it only later.
+        if self.what == What::Settings && self.s.yes("on-top") {
+            window::stay_on_top(self.hwnd, true);
+        }
         self.t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
         window::moves_softly(self.hwnd, self.ui.animate);

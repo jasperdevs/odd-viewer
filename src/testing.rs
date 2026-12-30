@@ -132,6 +132,15 @@ impl Test {
                     let f = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
                     let _ = SetWindowPos(a.hwnd, None, 0, 0, px(n[0]), px(n[1]), f);
                 },
+                "max" => unsafe {
+                    use windows::Win32::UI::WindowsAndMessaging::*;
+                    let _ = ShowWindow(a.hwnd, if rest == "off" { SW_RESTORE } else { SW_MAXIMIZE });
+                },
+                "place" => {
+                    let (w, h) = crate::window::client(a.hwnd);
+                    let max = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(a.hwnd).as_bool() };
+                    self.say(&format!("place {w} x {h}, max {max}, full {}", a.full.on.get()));
+                }
                 "scale" => {
                     crate::window::TRY_SCALE.store(n[0] as u32, std::sync::atomic::Ordering::Relaxed);
                     a.restyle();

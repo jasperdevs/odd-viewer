@@ -109,6 +109,7 @@ Names and what they can be:
   photo-bar     yes, no
   bar           rests, always
   click-away    yes, no
+  on-top        yes, no
   one-window    yes, no
   around        yes, no
   ask-delete    yes, no

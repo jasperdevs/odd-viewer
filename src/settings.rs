@@ -12,6 +12,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("photo-bar", "no", &["yes", "no"]),
     ("bar", "rests", &["rests", "always"]),
     ("click-away", "yes", &["yes", "no"]),
+    ("on-top", "yes", &["yes", "no"]),
     ("one-window", "no", &["yes", "no"]),
     ("around", "yes", &["yes", "no"]),
     ("ask-delete", "no", &["yes", "no"]),
@@ -32,7 +33,15 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("text-size", "14", &["10", "12", "14", "16", "18", "20", "24", "28", "32", "40", "48"]),
     ("welcomed", "no", &["yes", "no"]),
     ("window", "", &[]),
+    ("place-picture", "", &[]),
+    ("place-video", "", &[]),
+    ("place-sound", "", &[]),
 ];
+
+/// What the app remembers by itself. Nobody sets it by hand.
+pub fn is_quiet(name: &str) -> bool {
+    matches!(name, "window" | "welcomed") || name.starts_with("place-")
+}
 
 #[derive(Default)]
 pub struct Settings {
@@ -178,7 +187,7 @@ impl Settings {
     }
 
     pub fn reset(&mut self) {
-        self.values.retain(|k, _| k == "welcomed" || k == "window");
+        self.values.retain(|k, _| is_quiet(k));
         self.changed += 1;
         self.save();
     }

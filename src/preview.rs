@@ -204,6 +204,20 @@ fn work(path: String, asked: Receiver<f64>, send: Sender<Shot>) {
     }
 }
 
+/// The cover of a song, out of the file itself or from a picture beside it.
+pub fn cover(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let q = Quiet::new(false)?;
+    q.tell(&["set", "autoload-files", "yes"]);
+    q.tell(&["set", "cover-art-auto", "exact"]);
+    q.tell(&["loadfile", &path.to_string_lossy()]);
+    if !q.ready(8.0) {
+        return None;
+    }
+    let (w, h) = q.size().filter(|s| s.0 * s.1 < 1.0e8)?;
+    let d = q.shot(w as u32, h as u32)?;
+    Some((w as u32, h as u32, d))
+}
+
 /// Rare kinds of pictures that only the player knows, in blue, green, red.
 pub fn still(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let q = Quiet::new(false)?;

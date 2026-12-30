@@ -521,6 +521,12 @@ impl Painter {
         unsafe { self.dc.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: x * s, M32: y * s }) }
     }
 
+    /// Left becomes right, around this line. Ends with `shift`.
+    pub fn mirror(&self, x: f32) {
+        let s = self.scale;
+        unsafe { self.dc.SetTransform(&Matrix3x2 { M11: -s, M12: 0.0, M21: 0.0, M22: s, M31: 2.0 * x * s, M32: 0.0 }) }
+    }
+
     pub fn ink(&self, c: Color) -> &ID2D1SolidColorBrush {
         unsafe {
             let a = c.a * self.opacity.get();

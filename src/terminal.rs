@@ -455,7 +455,7 @@ fn text_as(p: &Path, kind: Kind) -> Result<String, Trouble> {
 
 fn settings(words: &[String], json: bool) -> Result<i32, Wrong> {
     // How the window was left is nothing to set.
-    let all = || ALL.iter().filter(|a| !matches!(a.0, "window" | "welcomed"));
+    let all = || ALL.iter().filter(|a| !crate::settings::is_quiet(a.0));
     let mut s = Settings::load();
     let show = |n: &str, v: &str| {
         say(&if json { json!({ "name": n, "value": v }).to_string() } else { format!("{n:<14} {v}") })
@@ -487,7 +487,7 @@ fn settings(words: &[String], json: bool) -> Result<i32, Wrong> {
 
 fn completions(shell: &str) -> Result<i32, Wrong> {
     let names = COMMANDS.iter().map(|c| c.name).collect::<Vec<_>>().join(" ");
-    let sets = ALL.iter().filter(|a| !matches!(a.0, "window" | "welcomed")).map(|a| a.0).collect::<Vec<_>>().join(" ");
+    let sets = ALL.iter().filter(|a| !crate::settings::is_quiet(a.0)).map(|a| a.0).collect::<Vec<_>>().join(" ");
     say(&match shell {
         "powershell" => format!(
             "Register-ArgumentCompleter -Native -CommandName oddviewer -ScriptBlock {{\n    param($word, $line, $at)\n    $all = \"$line\".Split(' ')\n    $list = if ($all[1] -eq 'settings') {{ '{sets}' }} elseif ($all.Count -le 2) {{ '{names}' }} else {{ '' }}\n    $list.Split(' ') | Where-Object {{ $_ -and $_ -like \"$word*\" }}\n}}"
@@ -530,7 +530,7 @@ fn help_of(c: &Command) -> String {
     }
     if c.name == "settings" {
         s += "\nNames and what they can be:\n";
-        for a in ALL.iter().filter(|a| !matches!(a.0, "window" | "welcomed")) {
+        for a in ALL.iter().filter(|a| !crate::settings::is_quiet(a.0)) {
             s += &format!("  {:<13} {}\n", a.0, if a.0 == "volume" { "0 to 100".into() } else { a.2.join(", ") });
         }
     }

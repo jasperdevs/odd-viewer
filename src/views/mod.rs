@@ -6,6 +6,7 @@ pub mod font;
 pub mod grid;
 pub mod list;
 pub mod model;
+pub mod music;
 pub mod other;
 pub mod pdf;
 pub mod picture;

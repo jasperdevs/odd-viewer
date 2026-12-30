@@ -7,6 +7,7 @@ use crate::settings::Settings;
 use crate::theme::*;
 use crate::ui::*;
 use crate::view::*;
+use crate::views::music::Music;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -45,6 +46,7 @@ pub struct VideoView {
     captions: Option<(crate::captions::Job, f64)>,
     captions_read: Instant,
     looked: bool,
+    music: Option<Music>,
     /// What Windows says about its size, until the player knows.
     pub guess: Option<(f32, f32)>,
 }
@@ -58,6 +60,8 @@ impl VideoView {
     pub fn new(player: Rc<Player>, path: &Path, sound: Option<&Path>, kind: Kind, s: &Settings) -> VideoView {
         let start = if s.yes("remember") { s.place_of(path) } else { 0.0 };
         player.set_text("vid", "auto");
+        // A cover is drawn here, with everything around it.
+        player.set_text("audio-display", if kind == Kind::Audio { "no" } else { "embedded-first" });
         player.set_text("sid", if s.yes("subtitles") { "auto" } else { "no" });
         player.set_text("aid", "auto");
         player.set_number("video-zoom", 0.0);
@@ -94,6 +98,7 @@ impl VideoView {
             captions: None,
             captions_read: Instant::now(),
             looked: false,
+            music: (kind == Kind::Audio).then(|| Music::new(path)),
             asked: None,
             clicked: false,
             fast: None,
@@ -125,6 +130,11 @@ impl VideoView {
         !n.paused && !n.ended && !n.idle && n.trouble.is_none()
     }
 
+    /// It only waits while the line is held, so the button stays as it is.
+    fn seems_playing(&self) -> bool {
+        self.playing() || (self.dragging && self.was_playing)
+    }
+
     fn jump(&mut self, to: f64, exact: bool) {
         let to = to.clamp(0.0, (self.now.length - 0.05).max(0.0));
         self.wanted = Some((to, Instant::now()));
@@ -135,6 +145,11 @@ impl VideoView {
 
     fn tell(&mut self, words: String) {
         self.shown = Some((words, Instant::now()));
+    }
+
+    /// Only sound. Some files with the name of a sound have a real picture in them.
+    fn is_music(&self) -> bool {
+        self.music.is_some() && !self.now.picture
     }
 
     pub fn is_fast(&self) -> bool {
@@ -156,6 +171,8 @@ impl VideoView {
             self.player.set("pause", false);
         } else if let Some((speed, paused)) = self.fast.take() {
             self.player.set_number("speed", speed);
+            // The sign goes with the finger.
+            self.shown = None;
             if paused {
                 self.player.set("pause", true);
             }
@@ -305,6 +322,18 @@ impl VideoView {
         }
         let key = id("timeline");
         let moved = st.pen.slider("timeline", (t / long) as f32, line, "Position", 4.0);
+        self.follow(st, moved, t, long);
+        // What is there, before you go there.
+        if st.pen.ui.hot == key || self.dragging {
+            let x = st.pen.ui.x.clamp(line.x, line.right());
+            st.pen.p.round(rect(x - 1.0, line.y + line.h / 2.0 - 7.0, 2.0, 14.0), 1.0, st.pen.t.text.alpha(0.7));
+            let at = ((x - line.x) / line.w) as f64 * long;
+            self.show_preview(st, x, line.y, at);
+        }
+    }
+
+    /// Goes where the line was moved to.
+    fn follow(&mut self, st: &mut Stage, moved: Option<f32>, t: f64, long: f64) {
         if let Some(v) = moved {
             let to = v as f64 * long;
             let first = !self.dragging;
@@ -337,13 +366,37 @@ impl VideoView {
                 self.player.set("pause", false);
             }
         }
-        // What is there, before you go there.
-        if st.pen.ui.hot == key || self.dragging {
-            let x = st.pen.ui.x.clamp(line.x, line.right());
-            st.pen.p.round(rect(x - 1.0, line.y + line.h / 2.0 - 7.0, 2.0, 14.0), 1.0, st.pen.t.text.alpha(0.7));
-            let at = ((x - line.x) / line.w) as f64 * long;
-            self.show_preview(st, x, line.y, at);
+    }
+
+    /// A song has a look of its own, for all kinds of files with only sound in them.
+    fn paint_music(&mut self, st: &mut Stage) {
+        let Some(mut music) = self.music.take() else { return };
+        let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let title = if self.now.title.is_empty() || self.now.title == *name || self.path_is_other() {
+            self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+        } else {
+            self.now.title.clone()
+        };
+        let (t, long) = (self.time().min(self.now.length), self.now.length.max(0.001));
+        let (now, playing) = (self.now.clone(), self.seems_playing());
+        let moved = music.draw(st, &now, &title, t, playing, self.speeds());
+        self.follow(st, moved.line, t, long);
+        if let Some(v) = moved.volume {
+            self.player.set("mute", false);
+            self.player.set_number("volume", (v * 100.0).round() as f64);
+            st.pen.ui.again = true;
         }
+        self.music = Some(music);
+    }
+
+    fn speeds(&self) -> Vec<Item> {
+        let one = |s: &f64| Item { on: *s == self.now.speed, ..item(' ', &speed(*s), "", Cmd::Speed(*s)) };
+        SPEEDS.iter().map(one).collect()
+    }
+
+    /// The made sound of a MIDI file has a name of its own that says nothing.
+    fn path_is_other(&self) -> bool {
+        self.now.title == "song.wav"
     }
 
     /// A card over the line: the picture, and under it the time. Its middle is where the mouse is.
@@ -415,27 +468,8 @@ impl View for VideoView {
             st.say("This file can't be played", &t.clone());
             return;
         }
-        if self.kind == Kind::Audio {
-            let a = st.area;
-            let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let title = if self.now.title.is_empty()
-                || self.now.title == *self.path.file_name().unwrap_or_default().to_string_lossy()
-            {
-                name
-            } else {
-                self.now.title.clone()
-            };
-            let cover = self.now.cover;
-            let y = if cover { a.y + a.h * 0.68 } else { a.y + a.h * 0.45 - 20.0 };
-            let ink = if cover { WHITE } else { st.pen.t.text };
-            if !cover {
-                st.pen.p.icon(st.pen.g, icons::MUSIC, 48.0, rect(a.x, y - 80.0, a.w, 60.0), st.pen.t.muted);
-            }
-            st.pen.p.text(st.pen.g, &title, SUBTITLE, rect(a.x + 16.0, y, a.w - 32.0, 28.0), Align::Center, ink);
-            let under = [self.now.artist.as_str(), self.now.album.as_str()].into_iter().filter(|s| !s.is_empty());
-            let under = under.collect::<Vec<_>>().join(", ");
-            let quiet = if cover { rgb(0xb8b8b8) } else { st.pen.t.quiet };
-            st.pen.p.text(st.pen.g, &under, TEXT, rect(a.x + 16.0, y + 30.0, a.w - 32.0, 20.0), Align::Center, quiet);
+        if self.is_music() {
+            self.paint_music(st);
         }
         // Volume, speed, and such, for a moment.
         if self.fast.is_some() {
@@ -457,6 +491,9 @@ impl View for VideoView {
     }
 
     fn bar(&mut self, st: &mut Stage) {
+        if self.is_music() && self.now.trouble.is_none() {
+            return;
+        }
         if self.now.trouble.is_some() {
             return st.tools(vec![
                 tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
@@ -481,7 +518,7 @@ impl View for VideoView {
         let y = r.y + 4.0;
         let play = if self.now.ended {
             tool(icons::PLAY, "Play again (Space)", Cmd::Play)
-        } else if self.playing() {
+        } else if self.seems_playing() {
             tool(icons::PAUSE, "Pause (Space)", Cmd::Play)
         } else {
             tool(icons::PLAY, "Play (Space)", Cmd::Play)
@@ -507,10 +544,7 @@ impl View for VideoView {
             });
         }
         if wide > 420.0 {
-            let speeds = SPEEDS
-                .iter()
-                .map(|s| Item { on: *s == self.now.speed, ..item(' ', &speed(*s), "", Cmd::Speed(*s)) })
-                .collect();
+            let speeds = self.speeds();
             right.push(Tool::Words {
                 text: speed(self.now.speed.max(0.01)),
                 width: 40.0,
@@ -783,7 +817,7 @@ impl View for VideoView {
     }
 
     fn moves(&self) -> Option<f64> {
-        if self.shown.is_some() || self.wanted.is_some() {
+        if self.shown.is_some() || self.wanted.is_some() || self.music.as_ref().is_some_and(|m| m.waits()) {
             return Some(0.05);
         }
         // Only as often as the line really moves.
@@ -792,11 +826,14 @@ impl View for VideoView {
     }
 
     fn has_hole(&self) -> bool {
-        self.now.started && (self.now.picture || self.now.cover)
+        self.now.started && (self.now.picture || (self.now.cover && self.music.is_none()))
     }
 
     fn renew(&mut self, _carry: Carry) {
         self.preview_bitmap = None;
+        if let Some(m) = &mut self.music {
+            m.renew();
+        }
     }
 
     fn as_any(&mut self) -> &mut dyn std::any::Any {
