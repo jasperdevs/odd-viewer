@@ -807,6 +807,11 @@ impl View for PdfView {
         false
     }
 
+    fn renew(&mut self, carry: Carry) {
+        let tiles = std::mem::take(&mut self.tiles);
+        self.tiles = tiles.into_iter().filter_map(|(t, (b, n))| Some((t, (carry(&b)?, n)))).collect();
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

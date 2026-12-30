@@ -153,6 +153,10 @@ pub struct App {
     g: Rc<Gfx>,
     /// Only for a moment there is none: when the graphics card was changed.
     surface: Option<Surface>,
+    /// What drew before. It stays a moment under or over the new one, so that nothing blinks.
+    old: Option<(Surface, Rc<Gfx>, Instant)>,
+    /// The picture of the player, which it owns itself.
+    film: isize,
     pub ui: Ui,
     pub t: Theme,
     pub s: Settings,
@@ -272,6 +276,7 @@ pub fn hand_over(path: &Path) -> bool {
 
 pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: Instant) -> Result<()> {
     let card = Gfx::begin();
+    crate::testing::seen("");
     unsafe {
         let _ = OleInitialize(None);
         let s = Settings::load();
@@ -330,10 +335,11 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         crate::testing::step("window made", started);
         let show = window::put_back(hwnd, s.text("window"));
         let t = Theme::load(s.text("theme"));
+        window::moves_softly(hwnd, s.yes("animations") && animations_wanted());
         let glass = window::dress(hwnd, t.dark, s.yes("glass") && !t.contrast);
         let (w, h) = window::client(hwnd);
         crate::testing::step("window dressed", started);
-        let surface = Surface::new(&g, hwnd, w, h)?;
+        let surface = Surface::new(&g, hwnd, w, h, true)?;
         crate::testing::step("surface", started);
         let mut ui = Ui::new();
         ui.animate = s.yes("animations") && animations_wanted();
@@ -341,6 +347,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             hwnd,
             g,
             surface: Some(surface),
+            old: None,
+            film: 0,
             ui,
             t,
             s,
@@ -432,6 +440,15 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
                 crate::testing::step("shown", started);
                 let _ = SetForegroundWindow(a.hwnd);
                 a.next = Some(Instant::now());
+                // Only now, because the driver would hold up the first picture. It takes over when it is ready.
+                std::thread::spawn(|| {
+                    if let Ok(g) = Gfx::new(true).map(Over) {
+                        post(move |a| {
+                            let _ = a.move_to(g.take());
+                            crate::testing::step("card draws", a.started);
+                        });
+                    }
+                });
             }
             a.shown
         });
@@ -799,15 +816,25 @@ impl App {
     pub fn restyle(&mut self) {
         let t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
+        window::moves_softly(self.hwnd, self.ui.animate);
         self.glass = window::dress(self.hwnd, t.dark, self.s.yes("glass") && !t.contrast);
         self.t = t;
         self.shape_due = true;
         self.dirty = true;
     }
 
-    /// The buttons go soon after the mouse has gone.
+    /// The buttons go with the mouse. From the picture to the edge of the window it is still here.
     fn mouse_gone(&mut self) {
-        self.last_mouse = self.last_mouse.min(Instant::now() - Duration::from_millis(1700));
+        let mut p = POINT::default();
+        if self.test.is_none() && unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd } {
+            return;
+        }
+        self.leave();
+    }
+
+    pub fn leave(&mut self) {
+        self.ui.left();
+        self.last_mouse = Instant::now() - Duration::from_secs(9);
         self.dirty = true;
     }
 
@@ -861,6 +888,9 @@ impl App {
         if let Some(mut t) = self.test.take() {
             t.step(self);
             self.test = Some(t);
+        }
+        if let Some((s, g, _)) = self.old.take_if(|o| o.2.elapsed().as_millis() > 60) {
+            s.leave(&g);
         }
         let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
         if let Some(since) = self.slides {
@@ -1128,6 +1158,7 @@ impl App {
     }
 
     fn show_video(&mut self, swap: isize) {
+        self.film = swap;
         unsafe {
             let raw = swap as *mut std::ffi::c_void;
             let v = &self.surf().video;
@@ -2203,21 +2234,46 @@ impl App {
 
     /// The driver was updated, or the graphics card went away: everything is made again.
     pub fn make_new(&mut self) {
+        // The player has lost its own part too.
+        let video = self.player.is_some();
         let spot = self.view.as_ref().and_then(|v| v.spot());
-        self.leave_view();
-        self.view = None;
-        self.player = None;
-        self.jobs();
-        let Ok(g) = Gfx::new() else { return };
-        self.g = Rc::new(g);
-        // The old one has to leave the window before a new one can take it.
-        self.surface = None;
-        match Surface::new(&self.g, self.hwnd, self.size.0, self.size.1) {
-            Ok(s) => self.surface = Some(s),
-            Err(_) => std::process::exit(1),
+        if video {
+            self.leave_view();
+            self.player = None;
+            self.jobs();
         }
-        self.reopen();
-        self.spot = spot;
+        let Ok(g) = Gfx::new(true).or_else(|_| Gfx::new(false)) else { return };
+        // Without one there is nothing to see. But what was written is not thrown away.
+        if self.move_to(g).is_err() && !self.unsaved() {
+            std::process::exit(1);
+        }
+        if video && self.view.is_none() {
+            self.reopen();
+            self.spot = spot;
+        }
+    }
+
+    /// From here on another graphics card draws. What is open stays as it is.
+    fn move_to(&mut self, g: Gfx) -> Result<()> {
+        let g = Rc::new(g);
+        let new = Surface::new(&g, self.hwnd, self.size.0, self.size.1, !self.surf().top)?;
+        let from = self.surf().dc.clone();
+        let carry = |b: &windows::Win32::Graphics::Direct2D::ID2D1Bitmap1| carry(&from, &new.dc, b);
+        for v in self.view.iter_mut().chain(self.back.iter_mut().filter_map(|b| b.view.as_mut())) {
+            v.renew(&carry);
+        }
+        if let Some((s, g, _)) = self.old.take() {
+            s.leave(&g);
+        }
+        let old = self.surface.replace(new).unwrap();
+        self.old = Some((old, std::mem::replace(&mut self.g, g), Instant::now()));
+        if self.film != 0 {
+            self.show_video(self.film);
+        }
+        // So that the video is put in its place too.
+        self.size = (0, 0);
+        self.paint();
+        Ok(())
     }
 
     pub fn try_paint(&mut self, show: bool) -> Result<Option<Vec<u8>>> {
@@ -2369,7 +2425,7 @@ impl App {
         if let Some((words, since)) = &self.note {
             let age = since.elapsed().as_secs_f32();
             if age < 4.0 {
-                let f = (age / 0.14).min(1.0).min((4.0 - age) / 0.15);
+                let f = if pen.ui.animate { (age / 0.14).min(1.0).min((4.0 - age) / 0.15) } else { 1.0 };
                 let w = (pen.g.width(words, TEXT) + 32.0).clamp(120.0, whole.w - 16.0);
                 let y = area.bottom() - 12.0 - 40.0 - (BAR + 8.0) * if self.view.is_some() { bar } else { 0.0 };
                 let r = rect((area.x + (area.w - w) / 2.0).round(), y.round(), w, 40.0);
@@ -2377,7 +2433,12 @@ impl App {
                 pen.p.round(r, 8.0, t.popup);
                 pen.p.text(pen.g, words, TEXT, r.inset2(16.0, 0.0), Align::Center, t.text);
                 pen.p.opacity.set(1.0);
-                again = Some(again.unwrap_or(0.05).min(if !(0.14..=3.8).contains(&age) { 0.0 } else { 0.05 }));
+                let soon = match pen.ui.animate {
+                    true if !(0.14..=3.8).contains(&age) => 0.0,
+                    true => 0.05,
+                    false => 4.01 - age as f64,
+                };
+                again = Some(again.unwrap_or(soon).min(soon));
             } else {
                 self.note = None;
             }
@@ -2436,6 +2497,9 @@ impl App {
         }
         if hides && !rests {
             soon(2.02 - self.last_mouse.elapsed().as_secs_f64().min(2.0));
+        }
+        if self.old.is_some() {
+            soon(0.07);
         }
         if self.slides.is_some() {
             soon(0.2);

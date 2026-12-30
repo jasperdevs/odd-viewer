@@ -6,6 +6,7 @@ use crate::theme::Color;
 use crate::ui::*;
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
+use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
@@ -235,6 +236,9 @@ pub struct Shape {
     pub grows: bool,
 }
 
+/// Makes the same picture for the new graphics card.
+pub type Carry<'a> = &'a dyn Fn(&ID2D1Bitmap1) -> Option<ID2D1Bitmap1>;
+
 pub trait View {
     fn paint(&mut self, st: &mut Stage);
     fn bar(&mut self, st: &mut Stage);
@@ -297,5 +301,7 @@ pub trait View {
     fn shape(&self) -> Option<Shape> {
         None
     }
+    /// Another graphics card draws from now on. What was made for the old one goes, or is carried over.
+    fn renew(&mut self, _carry: Carry) {}
     fn as_any(&mut self) -> &mut dyn std::any::Any;
 }

@@ -18,6 +18,7 @@ One program, one window, no web page inside. `src/main.rs` starts the window and
 
 - Every slow thing happens on another thread, which hands in what it made with `post`. The window answers in the meantime.
 - The pictures before and after are read before somebody asks for them.
+- The processor draws the first picture, because a graphics card needs about 200 ms until it is ready. Then `App::move_to` gives the window to the card. Every view that keeps something on the card has to take part in `View::renew`.
 - Moving and zooming a picture only moves what the graphics card has already.
 - Text, tables, bytes, and documents only look at what is on the screen. A file of 100 MB scrolls like one of a page.
 - A video is drawn by the player into its own layer under the window. The bar above it never makes it wait.

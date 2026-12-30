@@ -616,6 +616,14 @@ impl View for PictureView {
         Some(self.frame.as_ref().map_or(0.0, |f| f.2.saturating_sub(f.1.elapsed()).as_secs_f64()))
     }
 
+    fn renew(&mut self, carry: Carry) {
+        self.tiles.clear();
+        self.frame_bitmap = None;
+        if let Some(c) = &mut self.close_up {
+            c.bitmap = c.bitmap.take().and_then(|b| carry(&b));
+        }
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

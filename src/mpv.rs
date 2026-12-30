@@ -164,6 +164,12 @@ impl Player {
                 ("config", "no"),
                 ("terminal", "no"),
                 ("load-scripts", "no"),
+                ("load-stats-overlay", "no"),
+                ("load-console", "no"),
+                ("load-auto-profiles", "no"),
+                ("load-select", "no"),
+                ("load-positioning", "no"),
+                ("load-commands", "no"),
                 // A video can name addresses in the web. Nothing is ever fetched.
                 ("access-references", "no"),
                 ("ytdl", "no"),
@@ -199,6 +205,11 @@ impl Player {
                 set(n, v);
             }
             set("d3d11-composition-size", &format!("{}x{}", size.0.max(16), size.1.max(16)));
+            // What the graphics card runs is made once, and not again for every video. That is most of the wait for one.
+            let kept = crate::settings::folder().join("shaders");
+            if std::fs::create_dir_all(&kept).is_ok() {
+                set("gpu-shader-cache-dir", &kept.to_string_lossy());
+            }
             for (n, v) in options {
                 set(n, v);
             }
@@ -363,6 +374,7 @@ fn listen(
             // Playing goes on after a start or a jump
             21 => {
                 now.lock().unwrap().started = true;
+                crate::testing::seen("film moves");
                 wake();
             }
             // The picture has a new form

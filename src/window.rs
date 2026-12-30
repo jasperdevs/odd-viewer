@@ -47,6 +47,14 @@ pub fn dress(hwnd: HWND, dark: bool, glass: bool) -> bool {
     }
 }
 
+/// Windows lets a window grow and fade when it comes, goes, or fills the screen. Without that it is there at once.
+pub fn moves_softly(hwnd: HWND, yes: bool) {
+    let off = BOOL::from(!yes);
+    unsafe {
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, &off as *const _ as *const _, 4);
+    }
+}
+
 pub fn outer(hwnd: HWND) -> RECT {
     let mut r = RECT::default();
     unsafe {

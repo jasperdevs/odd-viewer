@@ -17,7 +17,8 @@ The PC has an RTX 5070 and Windows 11. The build was `cargo build --profile tria
 | Showing the next photo | 2 ms |
 | Opening a log of 126 MB | 88 ms |
 | Opening a CSV with 3 million rows | 76 ms |
-| From starting the program to the first picture | about 215 ms |
+| From starting the program to the first picture | about 45 ms |
+| From starting the program to a moving video | about 270 ms, the first time about 410 ms |
 | A photo of 130 megapixels | 301 ms |
 | Drawing the window once, the middle | 0.3 to 1.0 ms |
 | 4K video, 60 pictures per second | 0 dropped |

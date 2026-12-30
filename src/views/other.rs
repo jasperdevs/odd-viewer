@@ -132,6 +132,10 @@ impl View for Other {
         vec![("Kind".into(), self.kind.clone())]
     }
 
+    fn renew(&mut self, _carry: Carry) {
+        self.bitmap = None;
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

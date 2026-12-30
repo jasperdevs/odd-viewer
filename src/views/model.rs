@@ -429,6 +429,10 @@ impl View for ModelView {
         vec![(what.into(), crate::files::number_words(self.triangles as u64))]
     }
 
+    fn renew(&mut self, _carry: Carry) {
+        (self.card, self.drawn) = (None, None);
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

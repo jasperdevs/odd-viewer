@@ -118,6 +118,7 @@ impl Test {
                 }
                 "wheel" => a.turn_wheel(px(n[0]), px(n[1]), n[2]),
                 "lose" => a.make_new(),
+                "leave" => a.leave(),
                 "wait" => {
                     self.until = Instant::now() + Duration::from_millis(n[0] as u64);
                     return;
@@ -233,6 +234,15 @@ static STEPS: std::sync::Mutex<Vec<(&str, f32)>> = std::sync::Mutex::new(vec![])
 /// Writes down how long the start took until here. The step `start` puts it into the log.
 pub fn step(name: &'static str, started: Instant) {
     STEPS.lock().unwrap().push((name, started.elapsed().as_secs_f32() * 1000.0));
+}
+
+/// The same from anywhere, and only the first time.
+pub fn seen(name: &'static str) {
+    static BEGAN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let began = *BEGAN.get_or_init(Instant::now);
+    if !name.is_empty() && !STEPS.lock().unwrap().iter().any(|s| s.0 == name) {
+        step(name, began);
+    }
 }
 
 fn steps() -> String {

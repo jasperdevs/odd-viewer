@@ -759,6 +759,10 @@ impl View for VideoView {
         self.now.started && (self.now.picture || self.now.cover)
     }
 
+    fn renew(&mut self, _carry: Carry) {
+        self.preview_bitmap = None;
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

@@ -15,15 +15,20 @@
 - A click on a video pauses it
 - Captions for a video that has none: press C. They are made on your PC from the sound, in 99 languages, while you watch
 - MIDI files play, with the instruments of Windows
+- Many more kinds of files: old Word and PowerPoint, web pages, Kindle and FB2 books, Outlook mail, contacts, calendars, databases, Parquet tables, DXF drawings, programs, shortcuts, and more
 
 ### Performance
 
+- OddViewer starts in about 45 ms, and not in 215
+- A video moves about 270 ms after you open it, and not after 460. Only the very first one takes longer
+- Nothing fades or slides any more, so everything is there at once. The buttons go the moment the mouse leaves. A setting brings the animations back
 - The first drawing with words in it opens in about 12 ms, and not in 3 seconds
 - DPX and Sun pictures open in under 20 ms, and not in 200 to 400
 
 ### Fixed
 
 - A thin line at the edges of the window
+- When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go
 - A file in an archive without a date no longer says 1969
 - Setup makes OddViewer one of the apps Windows offers for your files

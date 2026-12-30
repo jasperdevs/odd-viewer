@@ -1252,6 +1252,11 @@ impl View for TextView {
         false
     }
 
+    fn renew(&mut self, _carry: Carry) {
+        self.set.clear();
+        self.brushes = None;
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

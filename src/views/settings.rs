@@ -112,7 +112,14 @@ const ROWS: &[Row] = &[
         "Light, dark, or the same as Windows.",
         Choice("theme", &[("system", "Same as Windows"), ("light", "Light"), ("dark", "Dark")]),
     ),
-    row(0, "Appearance", icons::FLIP, "Animations", "Menus and pages move softly.", Switch("animations")),
+    row(
+        0,
+        "Appearance",
+        icons::FLIP,
+        "Animations",
+        "Things fade and move softly. Without it, all is there at once.",
+        Switch("animations"),
+    ),
     row(
         0,
         "Appearance",
@@ -447,11 +454,12 @@ fn make(g: Rc<Gfx>, what: What) -> Result<()> {
         window::middle(hwnd, Some(size));
         let s = Settings::load();
         let t = Theme::load(s.text("theme"));
+        window::moves_softly(hwnd, s.yes("animations") && animations_wanted());
         window::dress(hwnd, t.dark, false);
         let (w, h) = window::client(hwnd);
         let mut ui = Ui::new();
         ui.animate = s.yes("animations") && animations_wanted();
-        let surface = Surface::new(&g, hwnd, w, h)?;
+        let surface = Surface::new(&g, hwnd, w, h, true)?;
         let side = Side {
             hwnd,
             g,
@@ -804,6 +812,7 @@ impl Side {
     fn restyle(&mut self) {
         self.t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
+        window::moves_softly(self.hwnd, self.ui.animate);
         window::dress(self.hwnd, self.t.dark, false);
         self.dirty = true;
     }
@@ -947,7 +956,9 @@ impl Side {
             if age < 4.0 {
                 let w = (pen.g.width(words, TEXT) + 32.0).clamp(120.0, whole.w - 16.0);
                 let r = rect(((whole.w - w) / 2.0).round(), whole.h - 52.0, w, 40.0);
-                pen.p.opacity.set((age / 0.14).min(1.0).min((4.0 - age) / 0.15));
+                if pen.ui.animate {
+                    pen.p.opacity.set((age / 0.14).min(1.0).min((4.0 - age) / 0.15));
+                }
                 pen.p.round(r, 8.0, t.popup);
                 pen.p.text(pen.g, words, TEXT, r.inset2(16.0, 0.0), Align::Center, t.text);
                 pen.p.opacity.set(1.0);

@@ -138,6 +138,12 @@ struct Letters {
 pub struct Over<T>(pub T);
 unsafe impl<T> Send for Over<T> {}
 
+impl<T> Over<T> {
+    pub fn take(self) -> T {
+        self.0
+    }
+}
+
 impl Letters {
     fn new() -> Result<Letters> {
         unsafe {
@@ -167,12 +173,13 @@ impl Letters {
 }
 
 impl Gfx {
-    /// The graphics card needs most of the time of a start, so it begins before all else.
+    /// A graphics card needs 150 to 200 ms until it is ready. The processor can draw after 20, so it does the first
+    /// moment alone.
     pub fn begin() -> std::thread::JoinHandle<Result<Over<Gfx>>> {
-        std::thread::spawn(|| Gfx::new().map(Over))
+        std::thread::spawn(|| Gfx::new(false).or_else(|_| Gfx::new(true)).map(Over))
     }
 
-    pub fn new() -> Result<Gfx> {
+    pub fn new(card: bool) -> Result<Gfx> {
         let started = std::time::Instant::now();
         unsafe {
             // Letters have nothing to do with the graphics card, so both start at once.
@@ -182,12 +189,9 @@ impl Gfx {
             let make = |kind, d3d: &mut Option<ID3D11Device>| {
                 D3D11CreateDevice(None, kind, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(d3d), None, None)
             };
-            // Without a graphics card, or with a broken driver, the processor draws.
-            if make(D3D_DRIVER_TYPE_HARDWARE, &mut d3d).is_err() {
-                make(D3D_DRIVER_TYPE_WARP, &mut d3d)?;
-            }
+            make(if card { D3D_DRIVER_TYPE_HARDWARE } else { D3D_DRIVER_TYPE_WARP }, &mut d3d)?;
             let d3d = d3d.unwrap();
-            crate::testing::step("(card)", started);
+            crate::testing::step(if card { "(card)" } else { "(processor)" }, started);
             if let Ok(threads) = d3d.cast::<ID3D11Multithread>() {
                 let _ = threads.SetMultithreadProtected(true);
             }
@@ -330,12 +334,29 @@ pub fn pixel_props(alpha: D2D1_ALPHA_MODE, options: D2D1_BITMAP_OPTIONS) -> D2D1
     }
 }
 
+/// The same picture for another graphics card. None when the old one is gone.
+pub fn carry(from: &ID2D1DeviceContext, to: &ID2D1DeviceContext, b: &ID2D1Bitmap1) -> Option<ID2D1Bitmap1> {
+    unsafe {
+        let (size, format) = (b.GetPixelSize(), b.GetPixelFormat());
+        let props = |o| D2D1_BITMAP_PROPERTIES1 { pixelFormat: format, ..pixel_props(format.alphaMode, o) };
+        let read = D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW;
+        let open = from.CreateBitmap(size, None, 0, &props(read)).ok()?;
+        open.CopyFromBitmap(None, b, None).ok()?;
+        let m = open.Map(D2D1_MAP_OPTIONS_READ).ok()?;
+        let new = to.CreateBitmap(size, Some(m.bits as *const _), m.pitch, &props(D2D1_BITMAP_OPTIONS_NONE));
+        let _ = open.Unmap();
+        new.ok()
+    }
+}
+
 /// The picture of one window.
 pub struct Surface {
     pub swap: IDXGISwapChain2,
     pub dc: ID2D1DeviceContext,
     brush: ID2D1SolidColorBrush,
-    _target: IDCompositionTarget,
+    target: IDCompositionTarget,
+    /// A window can have two, one over the other. So the new one is there before the old one goes.
+    pub top: bool,
     _root: IDCompositionVisual,
     pub video: IDCompositionVisual,
     ui: IDCompositionVisual,
@@ -347,7 +368,7 @@ pub struct Surface {
 const FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
 impl Surface {
-    pub fn new(g: &Gfx, hwnd: HWND, w: u32, h: u32) -> Result<Surface> {
+    pub fn new(g: &Gfx, hwnd: HWND, w: u32, h: u32, top: bool) -> Result<Surface> {
         unsafe {
             let (w, h) = (w.max(1), h.max(1));
             let factory: IDXGIFactory2 = g.dxgi.GetAdapter()?.GetParent()?;
@@ -367,7 +388,7 @@ impl Surface {
             let swap: IDXGISwapChain2 = factory.CreateSwapChainForComposition(&g.d3d, &about, None)?.cast()?;
             swap.SetMaximumFrameLatency(1)?;
             let wait = swap.GetFrameLatencyWaitableObject();
-            let target = g.comp.CreateTargetForHwnd(hwnd, true)?;
+            let target = g.comp.CreateTargetForHwnd(hwnd, top)?;
             let (root, video, ui) = (g.comp.CreateVisual()?, g.comp.CreateVisual()?, g.comp.CreateVisual()?);
             ui.SetContent(&swap)?;
             root.AddVisual(&video, false, None)?;
@@ -377,7 +398,7 @@ impl Surface {
             let dc = g.d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = dc.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-            Ok(Surface { swap, dc, brush, _target: target, _root: root, video, ui, wait, w, h })
+            Ok(Surface { swap, dc, brush, target, top, _root: root, video, ui, wait, w, h })
         }
     }
 
@@ -391,6 +412,14 @@ impl Surface {
             (self.w, self.h) = (w, h);
         }
         Ok(())
+    }
+
+    /// Off the window.
+    pub fn leave(&self, g: &Gfx) {
+        unsafe {
+            let _ = self.target.SetRoot(None);
+            let _ = g.comp.Commit();
+        }
     }
 
     /// Takes the turn of the screen before anything is drawn, so that what is drawn is as new as it can be.

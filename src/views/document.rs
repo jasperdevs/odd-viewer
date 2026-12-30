@@ -783,6 +783,14 @@ impl View for DocumentView {
         false
     }
 
+    fn renew(&mut self, carry: Carry) {
+        self.brushes.clear();
+        let all = std::mem::take(&mut self.bitmaps);
+        self.bitmaps = all.into_iter().filter_map(|(i, b)| Some((i, carry(&b)?))).collect();
+        // What could not be carried over is asked for again.
+        self.asked.retain(|i| self.bitmaps.contains_key(i));
+    }
+
     fn as_any(&mut self) -> &mut dyn std::any::Any {
         self
     }

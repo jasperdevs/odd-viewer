@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 /// Name, start value, and what else it can be. An empty list means any text.
 pub const ALL: &[(&str, &str, &[&str])] = &[
     ("theme", "system", &["system", "light", "dark"]),
-    ("animations", "yes", &["yes", "no"]),
+    ("animations", "no", &["yes", "no"]),
     ("window-fits", "yes", &["yes", "no"]),
     ("glass", "no", &["yes", "no"]),
     ("photo-bar", "no", &["yes", "no"]),
