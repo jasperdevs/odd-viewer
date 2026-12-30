@@ -13,6 +13,7 @@
 - Write in text and code: press E. With undo, find and replace, and Ctrl+S, in the encoding the file has
 - The small picture over the line of a video shows the exact moment you point at
 - A click on a video pauses it
+- MIDI files play, with the instruments of Windows
 
 ### Performance
 
