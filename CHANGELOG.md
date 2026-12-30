@@ -14,6 +14,11 @@
 - The small picture over the line of a video shows the exact moment you point at
 - A click on a video pauses it
 
+### Performance
+
+- The first drawing with words in it opens in about 12 ms, and not in 3 seconds
+- DPX and Sun pictures open in under 20 ms, and not in 200 to 400
+
 ### Fixed
 
 - A thin line at the edges of the window

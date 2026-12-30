@@ -1,6 +1,7 @@
 //! Pictures in memory: reading them, smaller copies for far away, and the ones that move.
 
 pub mod decode;
+mod fonts;
 mod psd;
 pub mod store;
 
