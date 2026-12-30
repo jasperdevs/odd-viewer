@@ -280,7 +280,7 @@ const ROWS: &[Row] = &[
     key("Videos and sounds", "One picture on, one back", "Dot, comma"),
     key("Videos and sounds", "Louder, quieter", "Up, Down"),
     key("Videos and sounds", "Sound off", "M"),
-    key("Videos and sounds", "Subtitles", "C"),
+    key("Videos and sounds", "Subtitles, or make captions", "C"),
     key("Text", "Write in it, and stop", "E, Esc"),
     key("Text", "Save, save as", "Ctrl+S, Ctrl+Shift+S"),
     key("Text", "Undo, redo", "Ctrl+Z, Ctrl+Y"),

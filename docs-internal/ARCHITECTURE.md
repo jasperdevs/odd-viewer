@@ -9,6 +9,7 @@ One program, one window, no web page inside. `src/main.rs` starts the window and
 | `ui.rs`, `theme.rs` | Buttons, fields, and colors. Drawn anew each time, only when something changed |
 | `view.rs`, `views/` | One file for each kind of thing that can be shown |
 | `picture/`, `doc/`, `pdf.rs`, `table.rs`, `archive.rs`, `model.rs`, `midi.rs`, `mpv.rs` | Read files, and know nothing of the window |
+| `captions.rs` | Makes captions from the speech, in a second OddViewer without a window. `whisper.cpp` and its model are fetched only when asked for |
 | `files.rs` | Which kind a file is, what lies beside it, and what Windows does with it |
 | `settings.rs`, `register.rs`, `update.rs` | What the person chose, what Windows is told, and new versions |
 | `testing.rs` | Plays a script on the window, for tests and pictures |

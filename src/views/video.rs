@@ -39,9 +39,16 @@ pub struct VideoView {
     /// The button went down on the video, and the mouse has not moved since.
     clicked: bool,
     moved: Instant,
+    /// Captions in the making, and how far they are.
+    captions: Option<(crate::captions::Job, f64)>,
+    captions_read: Instant,
+    looked: bool,
     /// What Windows says about its size, until the player knows.
     pub guess: Option<(f32, f32)>,
 }
+
+/// What the captions are called in the list.
+const MADE: &str = "Made from the sound";
 
 const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
@@ -82,6 +89,9 @@ impl VideoView {
             remember: s.yes("remember"),
             subtitles_off: !s.yes("subtitles"),
             words_up: false,
+            captions: None,
+            captions_read: Instant::now(),
+            looked: false,
             asked: None,
             clicked: false,
             moved: Instant::now(),
@@ -140,12 +150,106 @@ impl VideoView {
         self.now.tracks.iter().filter(|t| t.kind == kind).cloned().collect()
     }
 
+    fn wish(&self) -> crate::captions::Wish {
+        let track = self.now.tracks.iter().find(|t| t.kind == "audio" && t.on).map(|t| t.id);
+        crate::captions::Wish { track, language: None }
+    }
+
+    fn made(&self) -> Option<crate::mpv::Track> {
+        self.now.tracks.iter().find(|t| t.kind == "sub" && t.name.contains(MADE)).cloned()
+    }
+
+    /// Takes what was made before, or starts to listen.
+    fn make_captions(&mut self) {
+        if !self.now.tracks.iter().any(|t| t.kind == "audio") {
+            return self.tell("This video has no sound".into());
+        }
+        let wish = self.wish();
+        if let Some(p) = crate::captions::kept(&self.path, &wish) {
+            return self.take_captions(&p, true);
+        }
+        if !crate::captions::missing().is_empty() {
+            return crate::app::post(|a| a.ask_for_captions());
+        }
+        let number = self.number;
+        let news = move |n| {
+            crate::app::post(move |a| {
+                if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>())
+                    && v.number == number
+                {
+                    v.hear(n);
+                    crate::app::wake();
+                }
+            });
+        };
+        match crate::captions::start(&self.path, self.time(), &wish, news) {
+            Ok(job) => {
+                self.captions = Some((job, 0.0));
+                self.tell("Listening. The first words come in a few seconds".into());
+            }
+            Err(why) => self.tell(why),
+        }
+    }
+
+    fn take_captions(&mut self, p: &Path, show: bool) {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() == 0) {
+            return self.tell("Nobody speaks in this video".into());
+        }
+        if let Some(old) = self.made() {
+            self.player.tell(&["sub-remove", &old.id.to_string()]);
+        }
+        self.player.tell(&["sub-add", &p.to_string_lossy(), if show { "select" } else { "auto" }, MADE]);
+    }
+
+    fn hear(&mut self, n: crate::captions::News) {
+        use crate::captions::News::*;
+        let Some((job, done)) = &mut self.captions else { return };
+        match n {
+            Heard(s) => *done = s,
+            Line(_) => {
+                let file = job.file.clone();
+                self.now = self.player.now();
+                match self.made() {
+                    None => {
+                        // The player says a little later that it has them.
+                        if self.captions_read.elapsed().as_millis() > 1500 {
+                            self.captions_read = Instant::now();
+                            self.take_captions(&file, true);
+                        }
+                    }
+                    Some(t) if t.on && self.captions_read.elapsed().as_millis() > 700 => {
+                        self.captions_read = Instant::now();
+                        self.player.tell(&["sub-reload", &t.id.to_string()]);
+                    }
+                    _ => {}
+                }
+            }
+            Done(p) => {
+                self.captions = None;
+                self.now = self.player.now();
+                let show = self.made().is_none_or(|t| t.on);
+                self.take_captions(&p, show);
+            }
+            Failed(why) => {
+                self.captions = None;
+                self.tell(why);
+            }
+        }
+    }
+
     fn subtitle_items(&self) -> Vec<Item> {
         let subs = self.of_kind("sub");
         let none = !subs.iter().any(|t| t.on);
         let mut m = vec![Item { on: none, ..item(' ', "No subtitles", "", Cmd::Subtitle(0)) }];
         m.extend(subs.into_iter().map(|t| Item { on: t.on, ..item(' ', &t.name, "", Cmd::Subtitle(t.id)) }));
         m.push(line());
+        m.push(match &self.captions {
+            Some((_, done)) => {
+                let percent = (done / self.now.length.max(1.0) * 100.0).min(99.0);
+                item(icons::CLOSE, &format!("Stop making captions, {percent:.0}%"), "", Cmd::Captions)
+            }
+            None => item(icons::CAPTIONS, "Make captions from the sound", "", Cmd::Captions),
+        });
         m.push(item(icons::FOLDER, "Choose a file...", "", Cmd::SubtitleFile));
         let sounds = self.of_kind("audio");
         if sounds.len() > 1 {
@@ -260,6 +364,17 @@ impl View for VideoView {
             self.now = Now { volume: self.now.volume, ..Default::default() };
         }
         self.room = (st.area.w, st.area.h);
+        // Captions that were made another time come back by themselves.
+        if self.now.started && !self.looked && self.kind == Kind::Video {
+            self.looked = true;
+            if st.s.yes("subtitles")
+                && self.of_kind("sub").is_empty()
+                && let Some(p) = crate::captions::kept(&self.path, &self.wish())
+                && std::fs::metadata(&p).is_ok_and(|m| m.len() > 0)
+            {
+                self.take_captions(&p, true);
+            }
+        }
         if let Some((_, since)) = self.wanted
             && !self.dragging
             && ((!self.now.seeking && since.elapsed().as_millis() > 150) || since.elapsed().as_secs() > 3)
@@ -507,7 +622,9 @@ impl View for VideoView {
             Cmd::Sound(i) => self.player.set_text("aid", &i.to_string()),
             Cmd::Subtitle(-1) => {
                 let subs = self.of_kind("sub");
-                if subs.is_empty() {
+                if subs.is_empty() && self.captions.is_none() && self.kind == Kind::Video {
+                    self.make_captions();
+                } else if subs.is_empty() {
                     self.tell("No subtitles".into());
                 } else {
                     let next = subs.iter().position(|t| t.on).map_or(0, |i| i + 1);
@@ -522,6 +639,8 @@ impl View for VideoView {
                 self.player.set_text("sid", &if *i == 0 { "no".to_string() } else { i.to_string() });
                 self.subtitles_off = *i == 0;
             }
+            Cmd::Captions if self.captions.take().is_some() => self.tell("Stopped making captions".into()),
+            Cmd::Captions => self.make_captions(),
             Cmd::SubtitleFile => {
                 let hwnd = hwnd.0 as isize;
                 crate::app::post_outside(move || {

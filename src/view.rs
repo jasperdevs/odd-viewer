@@ -47,6 +47,7 @@ pub enum Cmd {
     Sound(i64),
     Subtitle(i64),
     SubtitleFile,
+    Captions,
     Repeat,
     SaveFrame,
     Find,

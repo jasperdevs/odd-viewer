@@ -8,6 +8,9 @@ pub fn run() -> Option<i32> {
     if crate::update::called_by_setup() {
         return None;
     }
+    if let Some(code) = crate::captions::called() {
+        return Some(code);
+    }
     let mut args = std::env::args_os().skip(1);
     let mut first = args.next();
     let mut test = None;

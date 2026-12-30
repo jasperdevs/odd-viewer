@@ -66,6 +66,9 @@ pub fn close_all() {
     }
 }
 
+/// How much of the parts for captions is there, in percent, while they are fetched.
+static GETTING: Mutex<Option<u64>> = Mutex::new(None);
+
 static CHECKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 static OUTSIDE: Mutex<VecDeque<Box<dyn FnOnce() + Send>>> = Mutex::new(VecDeque::new());
@@ -1675,6 +1678,54 @@ impl App {
 
     // -------------------------------------------------------- what can be done
 
+    /// Captions need parts that are not in the app. They are fetched once, and only after a yes.
+    pub fn ask_for_captions(&mut self) {
+        if let Some(done) = GETTING.lock().unwrap().as_ref() {
+            let words = format!("Getting the parts for captions, {done}%");
+            return self.say(&words);
+        }
+        let size: u64 = crate::captions::missing().iter().map(|p| p.size).sum();
+        let mb = (size as f64 / 1e6).ceil();
+        self.question = Some(Question {
+            title: "Get what captions need?".into(),
+            text: format!(
+                "OddViewer can write down what is said in a video. It happens on this PC, and nothing is sent. It needs \
+                 {mb} MB from GitHub and Hugging Face, one time."
+            ),
+            button: "Download",
+            cmd: Cmd::SetText("captions".into(), "get".into()),
+            other: None,
+            path: self.path.clone().unwrap_or_default(),
+        });
+        self.focus_question();
+    }
+
+    fn get_captions(&mut self) {
+        self.question = None;
+        if GETTING.lock().unwrap().replace(0).is_some() {
+            return;
+        }
+        self.say("Getting the parts for captions. You can go on watching");
+        std::thread::spawn(|| {
+            let mut last = Instant::now();
+            let done = crate::captions::get(|done, all| {
+                *GETTING.lock().unwrap() = Some(done * 100 / all.max(1));
+                if last.elapsed().as_secs() >= 5 {
+                    last = Instant::now();
+                    let percent = done * 100 / all.max(1);
+                    post(move |a| a.say(&format!("Getting the parts for captions, {percent}%")));
+                }
+                true
+            });
+            *GETTING.lock().unwrap() = None;
+            post(move |a| match done {
+                Ok(()) if a.kind == Kind::Video => a.run(Cmd::Captions),
+                Ok(()) => a.say("Captions are ready to use. Press C in a video"),
+                Err(why) => a.say(&why),
+            });
+        });
+    }
+
     fn unsaved(&self) -> bool {
         self.view.as_ref().is_some_and(|v| v.unsaved())
     }
@@ -1771,6 +1822,9 @@ impl App {
             && what == "save"
         {
             return self.save(&how.clone());
+        }
+        if c == Cmd::SetText("captions".into(), "get".into()) {
+            return self.get_captions();
         }
         if c == Cmd::SaveCopy && self.view.as_mut().is_some_and(|v| v.as_any().is::<views::text::TextView>()) {
             return self.save("");
@@ -2346,7 +2400,8 @@ impl App {
             pen.p.lines(pen.g, &q.text, TEXT, rect(r.x + 24.0, r.y + 60.0, w - 48.0, high), Align::Left, t.text);
             let y = r.bottom() - 24.0 - 32.0;
             let red = if t.dark { (rgb(0xff99a4), BLACK) } else { (rgb(0xc42b1c), WHITE) };
-            let red = if t.contrast || q.other.is_some() { (t.accent, t.on_accent) } else { red };
+            let red =
+                if t.contrast || q.other.is_some() || q.button == "Download" { (t.accent, t.on_accent) } else { red };
             let mut left = r.right() - 24.0 - 200.0;
             if let Some((words, cmd)) = &q.other {
                 if pen.button("other", words, rect(left, y, 96.0, 32.0), false) {

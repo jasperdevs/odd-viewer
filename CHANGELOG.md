@@ -13,6 +13,7 @@
 - Write in text and code: press E. With undo, find and replace, and Ctrl+S, in the encoding the file has
 - The small picture over the line of a video shows the exact moment you point at
 - A click on a video pauses it
+- Captions for a video that has none: press C. They are made on your PC from the sound, in 99 languages, while you watch
 - MIDI files play, with the instruments of Windows
 
 ### Performance

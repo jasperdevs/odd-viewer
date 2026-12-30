@@ -95,7 +95,7 @@ It looks into a file before it believes the name. A file it does not know is sho
 | One picture on, one back | Dot, comma |
 | Louder, quieter | Up, Down |
 | Sound off | M |
-| Subtitles | C |
+| Subtitles, or make captions | C |
 
 ### Text
 
