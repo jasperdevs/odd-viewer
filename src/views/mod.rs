@@ -1,8 +1,10 @@
 //! One file for each kind of thing that can be looked at.
 
 pub mod bytes;
+pub mod crop;
 pub mod document;
 pub mod font;
+pub mod gallery;
 pub mod grid;
 pub mod list;
 pub mod model;

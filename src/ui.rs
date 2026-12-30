@@ -54,6 +54,11 @@ pub mod icons {
     pub const SAVE: char = '\u{E74E}';
     pub const WRAP: char = '\u{E751}';
     pub const FILE: char = '\u{E8A5}';
+    pub const CROP: char = '\u{E7A8}';
+    pub const GALLERY: char = '\u{F0E2}';
+    pub const WORDS: char = '\u{E8C1}';
+    pub const SHUFFLE: char = '\u{E8B1}';
+    pub const RENAME: char = '\u{E8AC}';
     pub const PICTURE: char = '\u{E8B9}';
     pub const VIDEO: char = '\u{E714}';
     pub const MUSIC: char = '\u{E8D6}';
@@ -112,6 +117,10 @@ pub enum Cursor {
     Hand,
     Text,
     Move,
+    Across,
+    Down,
+    Falling,
+    Rising,
     Hidden,
 }
 

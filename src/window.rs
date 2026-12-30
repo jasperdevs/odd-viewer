@@ -418,6 +418,10 @@ pub fn set_cursor(c: crate::ui::Cursor) {
             Hand => IDC_HAND,
             Text => IDC_IBEAM,
             Move => IDC_SIZEALL,
+            Across => IDC_SIZEWE,
+            Down => IDC_SIZENS,
+            Falling => IDC_SIZENWSE,
+            Rising => IDC_SIZENESW,
         };
         SetCursor(LoadCursorW(None, which).ok());
     }

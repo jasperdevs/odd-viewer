@@ -195,6 +195,19 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
 /// The profile of the screen the app is on. What a picture means by "red" is changed into what that screen shows as it.
 static SCREEN: OnceLock<Option<ColorProfile>> = OnceLock::new();
 
+thread_local! {
+    /// It is read to be written into a file, for any screen.
+    static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The same picture in the colors every program expects.
+pub fn to_keep(path: &Path) -> Option<Picture> {
+    PLAIN.set(true);
+    let p = std::panic::catch_unwind(|| file(path, &|| true).ok()).ok().flatten();
+    PLAIN.set(false);
+    p
+}
+
 pub fn set_screen_profile(data: Option<Vec<u8>>) {
     let p = data.and_then(|d| ColorProfile::new_from_slice(&d).ok()).filter(|p| !is_srgb(p));
     let _ = SCREEN.set(p);
@@ -222,7 +235,7 @@ fn is_srgb(p: &ColorProfile) -> bool {
 /// From red, green, blue, alpha to what the graphics card wants.
 fn finish(w: u32, h: u32, mut data: Vec<u8>, profile: Option<&[u8]>, opaque: bool) -> Picture {
     let from = profile.and_then(|d| ColorProfile::new_from_slice(d).ok());
-    let screen = SCREEN.get().and_then(|s| s.as_ref());
+    let screen = SCREEN.get().and_then(|s| s.as_ref()).filter(|_| !PLAIN.get());
     let from = match from {
         Some(p) if p.color_space != moxcms::DataColorSpace::Rgb => None,
         Some(p) if is_srgb(&p) => None,

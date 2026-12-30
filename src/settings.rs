@@ -26,6 +26,8 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("video-arrows", "seek", &["seek", "next"]),
     ("remember", "yes", &["yes", "no"]),
     ("repeat", "no", &["yes", "no"]),
+    ("next-song", "yes", &["yes", "no"]),
+    ("shuffle", "no", &["yes", "no"]),
     ("subtitles", "yes", &["yes", "no"]),
     ("lyrics", "no", &["yes", "no"]),
     ("hardware", "yes", &["yes", "no"]),

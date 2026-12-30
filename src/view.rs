@@ -68,6 +68,19 @@ pub enum Cmd {
     Tab(crate::tabs::TabCmd),
     /// Everything in an archive, into a folder beside it.
     Extract,
+    /// All photos and videos of the folder at once, and back.
+    Gallery,
+    /// One of them.
+    Show(PathBuf),
+    Rename,
+    /// Cut the picture. Once more, and it stops.
+    Crop,
+    CropShape(f32),
+    /// True: in place of the file. False: beside it.
+    CropSave(bool),
+    /// What is written in the picture goes to the clipboard.
+    CopyWords,
+    Shuffle,
     Nothing,
 }
 
@@ -340,6 +353,10 @@ pub trait View {
         None
     }
     fn go_here(&mut self, _h: &Here) {}
+    /// It shows all files of the folder, and none of them is open.
+    fn is_gallery(&self) -> bool {
+        false
+    }
     /// The picture lies under the window and not in it.
     fn has_hole(&self) -> bool {
         false

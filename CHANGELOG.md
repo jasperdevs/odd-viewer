@@ -28,6 +28,13 @@
 - Click the name of a column to sort a table by it, once more for the other way round, and a third time for the order of the file
 - Take everything out of an archive with Extract. It goes into a new folder beside it, and nothing is written over
 - PDFs and books open where you stopped reading
+- Crop photos: press C, pull the edges, or choose a shape such as 16:9. Save a copy, or replace the file. The one before goes to the Recycle Bin
+- A gallery of all photos and videos in the folder: the button at the upper left, or G
+- When a song ends, the next one in the folder starts. Shuffle plays them in any order. A setting turns it off
+- Rename a file with F2
+- Copy the words in a photo or a screenshot with T. Windows reads them on your PC. In the terminal it is `oddviewer text photo.jpg`
+- A double-click on a photo goes close up at that place, and back. F, F11, or a click with the wheel fill the screen
+- Up and Down make a photo larger and smaller, 1 shows it at its real size, and 0 shows all of it
 - Text can be as large as 48
 - MIDI files play, with the instruments of Windows
 - Every kind of file has its own icon, more than 900 in all, with its name on it
@@ -44,7 +51,11 @@
 
 ### Fixed
 
-- Zooming out stops at the whole picture, and holds at its real size
+- Zooming out stops at the whole picture
+- Every step of the wheel is as large as the one before, and the size is there in words for a moment
+- With the details open, a photo gets larger where the mouse is, and not a little above it
+- When the window gets another size, the part of the photo you look at stays in the middle
+- Next and Previous in a song go to a song, and not to the picture of its cover
 - A thin line at the edges of the window
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go

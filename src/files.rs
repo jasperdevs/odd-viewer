@@ -679,7 +679,8 @@ pub fn delete(path: &Path, for_good: bool) -> Deleted {
             let guard: IFileOperationProgressSink = OnlyToTheBin.into();
             op.DeleteItem(&item, (!for_good).then_some(&guard))?;
             op.PerformOperations()?;
-            Ok(if path.exists() { if for_good { Deleted::No } else { Deleted::NoBin } } else { Deleted::Yes })
+            // Sometimes Windows says it went well, and the file is still there.
+            if path.exists() { Err(windows::Win32::Foundation::E_FAIL.into()) } else { Ok(Deleted::Yes) }
         };
         match go() {
             Ok(d) => d,
@@ -759,11 +760,17 @@ pub fn type_words(path: &Path) -> String {
 
 /// The small picture that Explorer has of a file, or else its icon. Works for everything a program on this PC knows.
 pub fn shell_picture(path: &Path, size: i32) -> Option<(u32, u32, Vec<u8>)> {
+    shell_small(path, size, false)
+}
+
+/// `only`: nothing when there is no picture but only an icon.
+pub fn shell_small(path: &Path, size: i32, only: bool) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Gdi::*;
     unsafe {
         let w = wide(path);
         let make: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()?;
-        let bitmap = make.GetImage(SIZE { cx: size, cy: size }, SIIGBF_BIGGERSIZEOK | SIIGBF_RESIZETOFIT).ok()?;
+        let how = SIIGBF_BIGGERSIZEOK | if only { SIIGBF_THUMBNAILONLY } else { SIIGBF_RESIZETOFIT };
+        let bitmap = make.GetImage(SIZE { cx: size, cy: size }, how).ok()?;
         let mut about = BITMAP::default();
         GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));
         let (w, h) = (about.bmWidth, about.bmHeight);

@@ -38,6 +38,7 @@ fn code(name: &str) -> u16 {
         "minus" => 0xbd,
         "comma" => 0xbc,
         "dot" => 0xbe,
+        "f2" => 0x71,
         "f3" => 0x72,
         "f5" => 0x74,
         "f11" => 0x7a,
@@ -130,6 +131,7 @@ impl Test {
                         a.mouse(w, px(n[0]), px(n[1]));
                     }
                 }
+                "replace" => a.run(crate::view::Cmd::CropSave(true)),
                 "wheel" => a.turn_wheel(px(n[0]), px(n[1]), n[2]),
                 "lose" => a.make_new(),
                 "leave" => a.leave(),

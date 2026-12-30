@@ -55,6 +55,8 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | Time for each picture | Press S or F5 to start. | `slide-seconds` |
 | Go on where you stopped | Long videos, PDFs, and books open where you left them. | `remember` |
 | Loop | Start again at the end. | `repeat` |
+| Play the next song | When a song ends, the next one in the folder starts. | `next-song` |
+| Shuffle | Songs of a folder play in any order. | `shuffle` |
 | Subtitles | Show them when a video has some. | `subtitles` |
 | Lyrics | Songs open with their words. | `lyrics` |
 | Left and right keys | What they do in a video. | `video-arrows` |
@@ -70,7 +72,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | |
 |---|---|
 | Next and previous file | Right, Left |
-| Full screen | F, F11, or a double-click |
+| Full screen | F, F11, or a click with the wheel |
 | Larger, smaller | Ctrl++, Ctrl+- |
 | Fit the window | Ctrl+0 |
 | Full size | Ctrl+1 |
@@ -79,6 +81,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | Open, copy | Ctrl+O, Ctrl+C |
 | Copy the path | Ctrl+Shift+C |
 | Show in folder | Ctrl+E |
+| Rename | F2 |
 | Delete | Del |
 | Stay on top | Ctrl+T |
 | Close | Esc |
@@ -87,6 +90,12 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 
 | | |
 |---|---|
+| Larger and smaller | The wheel, Up, Down |
+| Close up, and back | A double-click |
+| Whole picture, full size | 0, 1 |
+| Gallery | G |
+| Crop | C |
+| Copy the words in it | T |
 | Turn | R, Shift+R |
 | Mirror | M |
 | Start the slides | S, F5 |
@@ -96,6 +105,8 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | |
 |---|---|
 | Play and pause | Space, K |
+| Full screen | A double-click |
+| Gallery | G |
 | Twice as fast | Hold Space, or the mouse |
 | Skip 5 seconds | Right, Left |
 | Skip 10 seconds | L, J |

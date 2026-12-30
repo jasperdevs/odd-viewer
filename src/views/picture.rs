@@ -47,6 +47,11 @@ pub struct PictureView {
     close_up: Option<CloseUp>,
     pub paused: bool,
     first: bool,
+    /// Where the picture has its place in the window.
+    origin: (f32, f32),
+    pub crop: Option<crate::views::crop::Crop>,
+    /// The size was changed. For a moment it is there in words.
+    told: Option<Instant>,
 }
 
 /// A part of a drawing, drawn again so that it is sharp.
@@ -87,6 +92,9 @@ impl PictureView {
             close_up: None,
             paused: false,
             first: true,
+            origin: (0.0, 0.0),
+            crop: None,
+            told: None,
         }
     }
 
@@ -126,9 +134,16 @@ impl PictureView {
 
     fn fit(&self) -> f32 {
         let (w, h) = self.size();
-        let fit = (self.room.0 / w).min(self.room.1 / h);
+        let ((l, t), (r, b)) = self.margins();
+        let fit = ((self.room.0 - l - r).max(40.0) / w).min((self.room.1 - t - b).max(40.0) / h);
         // A small picture stays as small as it is. A drawing has no size of its own.
         if self.picture.drawing.is_some() { fit * 0.9 } else { fit.min(self.scale.max(1.0)) }
+    }
+
+    /// While it is cut, its edges lie away from those of the window, so that they can be taken.
+    fn margins(&self) -> ((f32, f32), (f32, f32)) {
+        let s = self.scale;
+        if self.crop.is_some() { ((28.0 * s, 44.0 * s), (28.0 * s, 72.0 * s)) } else { Default::default() }
     }
 
     fn most(&self) -> f32 {
@@ -137,12 +152,14 @@ impl PictureView {
 
     fn settle(&mut self) {
         let (w, h) = self.size();
+        let ((l, t), (r, b)) = self.margins();
         let p = &mut self.place;
-        let hold = |at: f32, size: f32, room: f32| {
-            if size <= room { (room - size) / 2.0 } else { at.clamp(room - size, 0.0) }
+        let hold = |at: f32, size: f32, room: f32, before: f32, after: f32| {
+            let free = room - before - after;
+            if size <= free + 0.5 { before + (free - size) / 2.0 } else { at.clamp(room - after - size, before) }
         };
-        p.x = hold(p.x, w * p.zoom, self.room.0);
-        p.y = hold(p.y, h * p.zoom, self.room.1);
+        p.x = hold(p.x, w * p.zoom, self.room.0, l, r);
+        p.y = hold(p.y, h * p.zoom, self.room.1, t, b);
     }
 
     fn zoom_at(&mut self, to: f32, x: f32, y: f32) {
@@ -152,23 +169,77 @@ impl PictureView {
         self.anchor = Some((x, y, (x - self.place.x) / self.place.zoom, (y - self.place.y) / self.place.zoom));
     }
 
-    /// Larger or smaller, step by step. The whole picture and its real size hold, so that you can't miss them.
+    /// Larger or smaller. Every step is as large as the one before. Only one that ends close to the real size ends there.
     fn zoom_by(&mut self, by: f32, x: f32, y: f32) {
         let (now, fit) = (self.to, self.fit());
         let mut to = now * by;
-        for stop in [fit, 1.0] {
-            // A step that ends close to it, or goes past it, ends there.
-            if (now < stop * 0.999 && to > stop * 0.97) || (now > stop * 1.001 && to < stop * 1.03) {
-                to = stop;
-                break;
-            }
+        let near = |z: f32| (z.ln()).abs() < by.ln().abs() * 0.4;
+        if near(to) && !near(now) {
+            to = 1.0;
         }
         // Smaller than the whole picture there is nothing to see.
         let least = fit.min(1.0).min(now);
         self.zoom_at(to.max(least), x, y);
-        if self.to == fit {
-            self.mode = Mode::Fit;
+        if self.to <= fit * 1.001 && by < 1.0 && now >= fit {
+            (self.to, self.mode) = (fit, Mode::Fit);
         }
+        self.told = Some(Instant::now());
+    }
+
+    /// A double-click: close up where it was, and the next time back to the whole picture.
+    fn close_up_at(&mut self, x: f32, y: f32) {
+        let fit = self.fit();
+        self.told = Some(Instant::now());
+        if self.to > fit * 1.01 {
+            self.zoom_at(fit, x, y);
+            return self.mode = Mode::Fit;
+        }
+        // To its real size, if that is clearly closer.
+        self.zoom_at(if fit < 0.67 { 1.0 } else { fit * 2.5 }, x, y);
+    }
+
+    /// From the window to the points of the screen this view counts in.
+    fn at(&self, x: f32, y: f32) -> (f32, f32) {
+        (x * self.scale - self.origin.0, y * self.scale - self.origin.1)
+    }
+
+    /// The point of the picture at this place of the window.
+    fn inside(&self, x: f32, y: f32) -> (f32, f32) {
+        let (x, y) = self.at(x, y);
+        ((x - self.place.x) / self.place.zoom, (y - self.place.y) / self.place.zoom)
+    }
+
+    /// How far beside an edge of the frame it can still be taken, in points of the picture.
+    fn near(&self) -> f32 {
+        14.0 * self.scale / self.place.zoom
+    }
+
+    /// Everything that is needed to write down what is cut, or all of it.
+    pub fn cut_out(&self) -> (Arc<Pixels>, Turn, [u32; 4]) {
+        let from = self.frame.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| self.picture.levels[0].clone());
+        let (w, h) = if self.turn.quarter % 2 == 1 { (from.h, from.w) } else { (from.w, from.h) };
+        (from, self.turn, self.crop.as_ref().map_or([0, 0, w, h], |c| c.part()))
+    }
+
+    pub fn stop_crop(&mut self) {
+        if self.crop.take().is_some() {
+            (self.mode, self.anchor) = (Mode::Fit, None);
+        }
+    }
+
+    /// How large it is now, for a moment after that has changed.
+    fn tell_size(&mut self, st: &mut Stage) {
+        if self.told.is_some_and(|t| t.elapsed().as_millis() >= 900) {
+            self.told = None;
+        }
+        if self.told.is_none() {
+            return;
+        }
+        let words = percent(self.to);
+        let w = st.pen.g.width(&words, STRONG) + 32.0;
+        let r = rect((st.area.x + (st.area.w - w) / 2.0).round(), st.area.y + 16.0, w, 36.0);
+        st.pen.p.round(r, 8.0, st.pen.t.popup);
+        st.pen.p.text(st.pen.g, &words, STRONG, r, Align::Center, st.pen.t.text);
     }
 
     fn middle(&self) -> (f32, f32) {
@@ -457,7 +528,15 @@ impl View for PictureView {
     }
 
     fn paint(&mut self, st: &mut Stage) {
-        self.room = (st.area.w * st.scale, st.area.h * st.scale);
+        let room = (st.area.w * st.scale, st.area.h * st.scale);
+        if self.mode == Mode::Free && !self.first && room != self.room {
+            // The window has another size: what was in its middle stays there.
+            self.place.x += (room.0 - self.room.0) / 2.0;
+            self.place.y += (room.1 - self.room.1) / 2.0;
+            self.anchor = None;
+        }
+        self.room = room;
+        self.origin = (st.area.x * st.scale, st.area.y * st.scale);
         self.scale = st.scale;
         self.step_frame();
         let smooth = st.pen.ui.glide;
@@ -467,12 +546,30 @@ impl View for PictureView {
         self.draw(st);
         self.draw_close_up(st);
         st.pen.p.units(st.scale);
-        if self.is_zoomed() && st.pen.ui.hot == 0 {
+        if let Some(c) = &self.crop {
+            let s = self.scale;
+            let (x, y) = ((self.place.x + self.origin.0) / s, (self.place.y + self.origin.1) / s);
+            c.draw(st, x, y, self.place.zoom / s);
+            if st.pen.ui.hot == 0 && st.pen.ui.inside {
+                let (x, y) = self.inside(st.pen.ui.x, st.pen.ui.y);
+                st.pen.ui.cursor = c.cursor(x, y, self.near());
+            }
+        } else if !st.s.yes("photo-bar") {
+            self.tell_size(st);
+        }
+        if self.crop.is_none() && self.is_zoomed() && st.pen.ui.hot == 0 {
             st.pen.ui.cursor = if self.grab.is_some() { Cursor::Move } else { Cursor::Hand };
         }
     }
 
+    fn hides_bar(&self) -> bool {
+        self.crop.is_none()
+    }
+
     fn bar(&mut self, st: &mut Stage) {
+        if let Some(c) = &self.crop {
+            return c.bar(st);
+        }
         let sizes = [0.25, 0.5, 1.0, 2.0, 4.0, 8.0];
         let mut items = vec![
             item(icons::FIT, "Whole picture", "Ctrl+0", Cmd::Fit),
@@ -489,6 +586,7 @@ impl View for PictureView {
             tool(icons::PLUS, "Larger (+)", Cmd::Zoom(1.25)),
             Tool::Line,
             tool(icons::ROTATE, "Turn (R)", Cmd::Turn(1)),
+            tool(icons::CROP, "Crop (C)", Cmd::Crop),
         ];
         if self.picture.moving.is_some() {
             let (i, n) = if self.paused { (icons::PLAY, "Play (Space)") } else { (icons::PAUSE, "Pause (Space)") };
@@ -507,27 +605,39 @@ impl View for PictureView {
     }
 
     fn press(&mut self, x: f32, y: f32, _m: Mods, clicks: u32) {
-        let (x, y) = (x * self.scale, y * self.scale);
-        if clicks == 2 {
+        let ((ix, iy), near) = (self.inside(x, y), self.near());
+        if self.crop.as_mut().is_some_and(|c| c.press(ix, iy, near)) {
             return;
+        }
+        let (x, y) = self.at(x, y);
+        if clicks == 2 && self.crop.is_none() {
+            return self.close_up_at(x, y);
         }
         self.grab = Some((x, y, self.place));
     }
 
     fn drag(&mut self, x: f32, y: f32) {
+        let (ix, iy) = self.inside(x, y);
+        if self.crop.as_mut().is_some_and(|c| c.drag(ix, iy)) {
+            return;
+        }
+        let (x, y) = self.at(x, y);
         if let Some((gx, gy, p)) = self.grab {
             if self.place.zoom != self.to {
                 self.place.zoom = self.to;
             }
             self.anchor = None;
-            self.place.x = p.x + x * self.scale - gx;
-            self.place.y = p.y + y * self.scale - gy;
+            self.place.x = p.x + x - gx;
+            self.place.y = p.y + y - gy;
             self.settle();
         }
     }
 
     fn release(&mut self) {
         self.grab = None;
+        if let Some(c) = &mut self.crop {
+            c.release();
+        }
     }
 
     fn wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32, m: Mods, s: &Settings) -> Option<Cmd> {
@@ -539,11 +649,46 @@ impl View for PictureView {
             self.settle();
             return None;
         }
-        self.zoom_by(1.25f32.powf(dy), x * self.scale, y * self.scale);
+        let (x, y) = self.at(x, y);
+        self.zoom_by(1.25f32.powf(dy), x, y);
         None
     }
 
     fn key(&mut self, key: u16, m: Mods) -> bool {
+        let (mx, my) = self.middle();
+        if let Some(c) = &mut self.crop
+            && !m.ctrl
+            && !m.alt
+        {
+            let d = if m.shift { 10.0 } else { 1.0 };
+            match key {
+                0x25 => c.nudge(-d, 0.0),
+                0x27 => c.nudge(d, 0.0),
+                0x26 => c.nudge(0.0, -d),
+                0x28 => c.nudge(0.0, d),
+                0x1b => self.stop_crop(),
+                0x0d => crate::app::post(|a| a.run(Cmd::CropSave(false))),
+                _ => return false,
+            }
+            return true;
+        }
+        if !m.shift && !m.ctrl && !m.alt {
+            match key {
+                0x26 => self.zoom_by(1.25, mx, my),
+                0x28 => self.zoom_by(0.8, mx, my),
+                0x30 => {
+                    self.zoom_at(self.fit(), mx, my);
+                    self.mode = Mode::Fit;
+                    self.told = Some(Instant::now());
+                }
+                0x31 => {
+                    self.zoom_at(1.0, mx, my);
+                    self.told = Some(Instant::now());
+                }
+                _ => return false,
+            }
+            return true;
+        }
         // Close up, the arrows with Shift go around in the picture.
         if m.shift && self.is_zoomed() && (0x25..=0x28).contains(&key) {
             let d = 100.0 * self.scale;
@@ -563,10 +708,14 @@ impl View for PictureView {
         let (mx, my) = self.middle();
         match c {
             Cmd::Zoom(by) => self.zoom_by(*by, mx, my),
-            Cmd::ZoomTo(z) => self.zoom_at(*z, mx, my),
+            Cmd::ZoomTo(z) => {
+                self.zoom_at(*z, mx, my);
+                self.told = Some(Instant::now());
+            }
             Cmd::Fit => {
                 // Pressed twice, it goes to the real size and back.
                 self.mode = Mode::Fit;
+                self.told = Some(Instant::now());
                 self.anchor =
                     Some((mx, my, (mx - self.place.x) / self.place.zoom, (my - self.place.y) / self.place.zoom));
             }
@@ -574,7 +723,34 @@ impl View for PictureView {
                 self.turn = self.turn.right(*n);
                 self.mode = Mode::Fit;
                 self.anchor = None;
+                if self.crop.is_some() {
+                    self.crop = Some(crate::views::crop::Crop::new(self.size()));
+                }
             }
+            Cmd::Crop if self.crop.is_some() => self.stop_crop(),
+            Cmd::Crop if self.quick => {}
+            Cmd::Crop if self.picture.moving.is_some() || self.picture.drawing.is_some() => return false,
+            Cmd::Crop => {
+                self.crop = Some(crate::views::crop::Crop::new(self.size()));
+                (self.mode, self.anchor, self.grab) = (Mode::Fit, None, None);
+            }
+            Cmd::CropShape(s) => {
+                if let Some(c) = &mut self.crop {
+                    c.take_shape(*s);
+                }
+            }
+            // Nothing takes the picture away while it is cut.
+            Cmd::Step(_)
+            | Cmd::First
+            | Cmd::Last
+            | Cmd::Slides
+            | Cmd::Delete
+            | Cmd::DeleteForGood
+            | Cmd::Rename
+            | Cmd::Gallery
+            | Cmd::Flip
+            | Cmd::SaveCopy
+                if self.crop.is_some() => {}
             Cmd::Flip => self.turn = self.turn.flip(),
             Cmd::Play if self.picture.moving.is_some() => self.paused = !self.paused,
             Cmd::SaveCopy => {
@@ -608,6 +784,8 @@ impl View for PictureView {
             item(icons::ROTATE, "Turn right", "R", Cmd::Turn(1)),
             item(' ', "Turn left", "Shift+R", Cmd::Turn(-1)),
             item(icons::FLIP, "Mirror", "M", Cmd::Flip),
+            item(icons::CROP, "Crop", "C", Cmd::Crop),
+            item(icons::WORDS, "Copy the words in it", "T", Cmd::CopyWords),
             item(icons::SAVE, "Save a copy as you see it...", "Ctrl+S", Cmd::SaveCopy),
             item(icons::WALLPAPER, "Set as background", "", Cmd::Wallpaper),
             item(icons::SLIDES, "Slideshow", "F5", Cmd::Slides),
@@ -628,8 +806,9 @@ impl View for PictureView {
     }
 
     fn moves(&self) -> Option<f64> {
+        let told = self.told.map(|t| 0.91 - t.elapsed().as_secs_f64().min(0.9));
         if self.picture.moving.is_none() || self.paused {
-            return None;
+            return told;
         }
         Some(self.frame.as_ref().map_or(0.0, |f| f.2.saturating_sub(f.1.elapsed()).as_secs_f64()))
     }

@@ -130,6 +130,12 @@ impl VideoView {
         !n.paused && !n.ended && !n.idle && n.trouble.is_none()
     }
 
+    /// It has come to its end, and does not start again by itself.
+    pub fn over(&self) -> bool {
+        let n = self.player.now();
+        n.number == self.number && n.started && n.ended && !n.repeat && !self.dragging && n.trouble.is_none()
+    }
+
     /// It only waits while the line is held, so the button stays as it is.
     fn seems_playing(&self) -> bool {
         self.playing() || (self.dragging && self.was_playing)
@@ -181,6 +187,10 @@ impl VideoView {
 
     pub fn is_zoomed(&self) -> bool {
         self.zoom > 0.0
+    }
+
+    fn tell_zoom(&mut self) {
+        self.tell(format!("{:.0}%", 2f64.powf(self.zoom) * 100.0));
     }
 
     fn apply_zoom(&mut self) {
@@ -695,6 +705,7 @@ impl View for VideoView {
             self.pan.0 += ((x / self.room.0.max(1.0)) as f64 - 0.5) * by;
             self.pan.1 += ((y / self.room.1.max(1.0)) as f64 - 0.5) * by;
             self.apply_zoom();
+            self.tell_zoom();
             return None;
         }
         if self.music.as_mut().is_some_and(|m| m.scroll(x, y, dy)) {
@@ -808,10 +819,12 @@ impl View for VideoView {
             Cmd::Zoom(by) => {
                 self.zoom = (self.zoom + by.log2() as f64).clamp(0.0, 4.0);
                 self.apply_zoom();
+                self.tell_zoom();
             }
             Cmd::Fit | Cmd::ZoomTo(_) => {
                 (self.zoom, self.pan) = (0.0, (0.0, 0.0));
                 self.apply_zoom();
+                self.tell_zoom();
             }
             Cmd::SaveFrame => {
                 let name = self.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();

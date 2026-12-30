@@ -349,15 +349,17 @@ impl Music {
         };
         sign(st, icon, 34.0, rect(middle - 26.0, y, 52.0, 52.0), name, Cmd::Play);
         let side = |at: f32| rect(at - 22.0, y + 4.0, 44.0, 44.0);
-        sign(st, icons::BEFORE, 19.0, side(middle - 74.0), "Previous file (Page up)", Cmd::Step(-1));
-        sign(st, icons::AFTER, 19.0, side(middle + 74.0), "Next file (Page down)", Cmd::Step(1));
+        sign(st, icons::BEFORE, 19.0, side(middle - 74.0), "Previous song (Page up)", Cmd::Step(-1));
+        sign(st, icons::AFTER, 19.0, side(middle + 74.0), "Next song (Page down)", Cmd::Step(1));
         let words = Tool::Words {
             text: format!("{}x", n.speed.max(0.01)),
             width: 40.0,
             name: "Speed",
             cmd: Cmd::Menu(speeds, Rect::default()),
         };
-        st.row(vec![words], x - 10.0, y + 10.0);
+        let on = st.s.yes("shuffle");
+        let any = Tool::Button { icon: icons::SHUFFLE, name: "Shuffle", on, enabled: true, cmd: Cmd::Shuffle };
+        st.row(vec![words, any], x - 10.0, y + 10.0);
         let again = Tool::Button { icon: icons::REPEAT, name: "Loop", on: n.repeat, enabled: true, cmd: Cmd::Repeat };
         st.row(vec![again], x + wide - 28.0, y + 10.0);
         y += 52.0;

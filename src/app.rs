@@ -132,13 +132,21 @@ pub type Then = Box<dyn FnOnce(&mut App)>;
 
 pub struct Question {
     title: String,
-    text: String,
+    pub text: String,
     button: &'static str,
     cmd: Cmd,
     /// Another way out, before Cancel. With it, the first one harms nothing.
     other: Option<(&'static str, Cmd)>,
     /// The file it is about, whatever is opened while it asks.
-    path: PathBuf,
+    pub path: PathBuf,
+    /// Something to write into it. Then the text is what was wrong with it.
+    pub field: Option<Field>,
+}
+
+impl Question {
+    pub fn with_field(title: &str, button: &'static str, cmd: Cmd, field: Field, path: PathBuf) -> Question {
+        Question { title: title.into(), text: String::new(), button, cmd, other: None, path, field: Some(field) }
+    }
 }
 
 /// Where you come back to: the list stands there as you left it.
@@ -180,7 +188,7 @@ pub struct App {
     pub closed: Vec<PathBuf>,
     /// The comic whose pages are shown.
     pub book: Option<(PathBuf, Vec<PathBuf>)>,
-    store: Arc<Store>,
+    pub store: Arc<Store>,
     player: Option<Rc<Player>>,
     pub full: Full,
     pub menu: Option<Menu>,
@@ -252,6 +260,11 @@ pub struct App {
     was_max: bool,
     /// Where the mouse was last on the frame.
     frame_mouse: (i32, i32),
+    /// The window was made larger for the gallery, and takes the shape of the next picture again.
+    pub from_gallery: bool,
+    /// The songs of the folder, mixed.
+    pub any_order: Vec<PathBuf>,
+    pub over_since: Option<Instant>,
 }
 
 /// The window can have the right shape before the player knows it.
@@ -464,6 +477,9 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             shape: None,
             held: false,
             frame_mouse: (0, 0),
+            from_gallery: false,
+            any_order: vec![],
+            over_since: None,
             was_max: show == SW_SHOWMAXIMIZED,
             place,
             room,
@@ -956,6 +972,7 @@ impl App {
         // The next file is often picked in a folder, and then it comes as a tab.
         let picks = !test && self.takes_tabs() && in_folder_window();
         let busy = !self.tabs.is_empty()
+            || self.picture().is_some_and(|v| v.crop.is_some())
             || picks
             || self.unsaved()
             || self.question.is_some()
@@ -1044,6 +1061,7 @@ impl App {
             clicked();
         }
         self.hold();
+        self.go_on_playing();
         if self.away.take_if(|t| t.elapsed().as_millis() > 30).is_some() {
             self.click_away(false);
         }
@@ -1100,7 +1118,8 @@ impl App {
                         a.read_folder(p.clone());
                     }
                     // What you wrote is worth more. When it is saved, it asks.
-                    if file && !a.unsaved() {
+                    let busy = a.unsaved() || a.in_gallery().is_some() || a.picture().is_some_and(|v| v.crop.is_some());
+                    if file && !busy {
                         a.store.forget(&p);
                         a.changed = None;
                         a.reopen();
@@ -1379,7 +1398,9 @@ impl App {
             None => {}
         }
         // Not under a hand that is about to click again.
-        self.shape_due = !(self.ui.inside && self.ui.hot != 0 && self.shown);
+        let gallery = self.in_gallery().is_some();
+        let back = !gallery && std::mem::take(&mut self.from_gallery);
+        self.shape_due = !gallery && (back || !(self.ui.inside && self.ui.hot != 0 && self.shown));
         self.shape = self.view.as_ref().and_then(|v| v.shape());
         self.dirty = true;
         self.disk_facts = None;
@@ -1504,6 +1525,10 @@ impl App {
                 list.insert(i.min(list.len()), p.clone());
             }
             self.list = list;
+            let (all, now) = (self.list.clone(), self.path.clone());
+            if let Some(g) = self.in_gallery() {
+                g.take(&all, now.as_deref());
+            }
             if self.kind == Kind::Picture {
                 self.want_pictures();
             }
@@ -1516,6 +1541,13 @@ impl App {
     }
 
     pub fn step(&mut self, by: i32) {
+        // From song to song, and not to the picture of the cover between them.
+        if self.kind == Kind::Audio {
+            if !self.step_song(by, self.s.yes("around")) && self.list.len() > 1 {
+                self.say(if by < 0 { "This is the first one" } else { "This is the last one" });
+            }
+            return;
+        }
         let n = self.list.len() as i32;
         let Some(i) = self.index().filter(|_| n > 1) else { return };
         self.direction = by.signum();
@@ -1597,7 +1629,9 @@ impl App {
         if let Some((b, _)) = &self.book {
             return b.file_name().unwrap_or_default().to_string_lossy().into_owned();
         }
+        let gallery = self.view.as_ref().is_some_and(|v| v.is_gallery());
         self.path.as_ref().map_or(String::new(), |p| {
+            let p = p.parent().filter(|_| gallery).unwrap_or(p);
             p.file_name().map_or_else(|| p.to_string_lossy().into_owned(), |n| n.to_string_lossy().into_owned())
         })
     }
@@ -1657,7 +1691,10 @@ impl App {
         if let Some(v) = &mut self.view {
             v.press(x, y, window::mods(), n);
         }
-        if n == 2 && media {
+        // On a picture they come closer, and that is for the view.
+        if n == 2 && self.picture().is_some() {
+            self.pressed = false;
+        } else if n == 2 && media && self.in_gallery().is_none() {
             self.pressed = false;
             // The first of the two clicks has paused it. Two of them are for the size only.
             if self.kind == Kind::Video {
@@ -1772,9 +1809,18 @@ impl App {
     pub fn key(&mut self, key: u16, m: Mods, again: bool) -> bool {
         self.dirty = true;
         let k = VIRTUAL_KEY(key);
-        if self.question.is_some() {
+        if let Some(q) = &self.question {
             match k {
                 VK_ESCAPE => self.question = None,
+                VK_RETURN if q.field.is_some() && self.ui.in_field() => {
+                    let c = q.cmd.clone();
+                    self.run(c);
+                }
+                _ if self.ui.in_field() && k != VK_TAB && !m.alt => {
+                    self.ui.typed.push(Typed::Key(key, m.shift, m.ctrl));
+                    // Letters come as letters. Only what does something is a key.
+                    return m.ctrl || !(0x20..=0x5a).contains(&key) || (0x21..=0x2e).contains(&key);
+                }
                 VK_TAB => self.ui.tab(m.shift),
                 VK_RETURN | VK_SPACE => {
                     self.ui.press_focused();
@@ -1874,6 +1920,8 @@ impl App {
             VK_UP if video => Cmd::Volume(5.0),
             VK_DOWN if video => Cmd::Volume(-5.0),
             VK_F11 => Cmd::FullScreen,
+            VK_F2 if again => return true,
+            VK_F2 => Cmd::Rename,
             VK_F5 => Cmd::Slides,
             VK_F3 => Cmd::FindNext(if m.shift { -1 } else { 1 }),
             // One press, one file. And none that is not on the screen yet.
@@ -1926,9 +1974,12 @@ impl App {
                 ('0', true) | ('`', true) => Cmd::Fit,
                 ('1', true) => Cmd::ZoomTo(1.0),
                 ('I', _) => Cmd::Info,
+                ('C', false) if self.kind == Kind::Picture => Cmd::Crop,
                 ('C', false) if !video => return false,
                 (_, true) => return false,
                 ('F', _) => Cmd::FullScreen,
+                ('G', _) => Cmd::Gallery,
+                ('T', _) if self.kind == Kind::Picture => Cmd::CopyWords,
                 ('R', _) => Cmd::Turn(if m.shift { -1 } else { 1 }),
                 ('M', _) if video => Cmd::Mute,
                 ('M', _) => Cmd::Flip,
@@ -1974,6 +2025,7 @@ impl App {
             button: "Download",
             cmd: Cmd::SetText("captions".into(), "get".into()),
             other: None,
+            field: None,
             path: self.path.clone().unwrap_or_default(),
         });
         self.focus_question();
@@ -2027,6 +2079,7 @@ impl App {
             button: "Save",
             cmd: Cmd::SetText("save".into(), "leave".into()),
             other: Some(("Don't save", Cmd::SetText("save".into(), "drop".into()))),
+            field: None,
             path: self.path.clone().unwrap_or_default(),
         });
         self.ui.focus = id("answer");
@@ -2080,6 +2133,7 @@ impl App {
                     button: "Save over it",
                     cmd: Cmd::SetText("save".into(), "over".into()),
                     other: None,
+                    field: None,
                     path,
                 });
                 return self.focus_question();
@@ -2161,6 +2215,13 @@ impl App {
                 }
             }
             Cmd::Step(d) => self.step(d),
+            Cmd::Gallery => self.gallery(),
+            Cmd::Show(p) => self.leave_gallery(Some(p)),
+            Cmd::Rename => self.ask_name(),
+            Cmd::Shuffle => self.shuffle(),
+            Cmd::CropSave(replace) => self.save_crop(replace),
+            Cmd::CopyWords => self.copy_words(),
+            Cmd::Crop if self.kind == Kind::Picture => self.say("Drawings and moving pictures can't be cropped"),
             Cmd::Tab(c) => self.tab_cmd(c),
             Cmd::First | Cmd::Last => {
                 let p = if c == Cmd::First { self.list.first() } else { self.list.last() };
@@ -2238,6 +2299,7 @@ impl App {
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "".into()),
                         other: None,
+                        field: None,
                         path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
@@ -2253,6 +2315,7 @@ impl App {
                         button: "Delete",
                         cmd: Cmd::SetText("delete".into(), "for good".into()),
                         other: None,
+                        field: None,
                         path: self.path.clone().unwrap_or_default(),
                     });
                     self.focus_question();
@@ -2265,6 +2328,7 @@ impl App {
                     self.delete(how == "for good");
                 }
             }
+            Cmd::SetText(what, _) if what == "rename" => self.rename(),
             Cmd::SetText(name, value) => {
                 self.s.set(&name, &value);
                 self.restyle();
@@ -2394,7 +2458,11 @@ impl App {
     fn more(&mut self, at: Rect) {
         let has = self.path.is_some();
         let mut m = vec![item(icons::FOLDER, "Open...", "Ctrl+O", Cmd::Open)];
-        if has {
+        if self.in_gallery().is_some() {
+            let full = self.full.on.get();
+            m.push(item(icons::GALLERY, "Leave the gallery", "G", Cmd::Gallery));
+            m.push(Item { on: full, ..item(icons::FULL, "Full screen", "F", Cmd::FullScreen) });
+        } else if has {
             if !self.back.is_empty() {
                 m.insert(0, item(icons::LEFT, "Back", "Backspace", Cmd::Back));
             }
@@ -2411,6 +2479,7 @@ impl App {
             if matches!(self.kind, Kind::Picture | Kind::Pdf | Kind::Text | Kind::Document) {
                 m.push(item(icons::PRINT, "Print...", "Ctrl+P", Cmd::Print));
             }
+            self.more_deeds(&mut m);
             m.push(item(icons::DELETE, "Delete", "Del", Cmd::Delete));
             m.push(line());
             if !self.tabs.is_empty() {
@@ -2444,6 +2513,7 @@ impl App {
         let s = v.shape().filter(|s| s.w > 0.0)?;
         let v = v.as_any();
         let zoomed = v.downcast_ref::<PictureView>().is_some_and(|v| v.is_zoomed())
+            || v.downcast_ref::<PictureView>().is_some_and(|v| v.crop.is_some())
             || v.downcast_ref::<VideoView>().is_some_and(|v| v.is_zoomed());
         (!zoomed).then_some(s)
     }
@@ -2531,6 +2601,30 @@ impl App {
         // The first time it opens where it was the last time.
         let around = chosen.filter(|_| self.set.is_none()).unwrap_or_else(|| window::outer(self.hwnd));
         self.set = Some((window::fit(self.hwnd, size, around), area));
+    }
+
+    /// The gallery of a small picture needs more room than the picture.
+    pub fn make_room(&mut self) {
+        let ((w, h), s) = (window::client(self.hwnd), self.scale());
+        let small = (w as f32) < 900.0 * s || (h as f32) < 600.0 * s;
+        if !small || self.full.on.get() || self.was_max || !window::is_free(self.hwnd) {
+            return;
+        }
+        self.see_size();
+        let area = self.set.map_or(0.0, |s| s.1);
+        let size = window::Size::Usual(((w as f32 / s).max(1100.0), (h as f32 / s).max(760.0)));
+        self.set = Some((window::fit(self.hwnd, size, window::outer(self.hwnd)), area));
+    }
+
+    pub fn slides_end(&mut self) {
+        self.slides = None;
+    }
+
+    pub fn look_at_folder_again(&mut self) {
+        self.disk_facts = None;
+        if let Some(p) = self.path.clone() {
+            self.read_folder(p);
+        }
     }
 
     fn area(&self, w: f32, h: f32) -> Rect {
@@ -2663,6 +2757,8 @@ impl App {
         let t = self.t.clone();
         let labels = if self.takes_tabs() { self.labels() } else { vec![] };
         let tab = self.tab;
+        let gallery = self.in_gallery().map(|g| g.len());
+        let to_gallery = gallery.is_some() || self.has_gallery();
         let title = if self.path.is_some() { self.name() } else { "OddViewer".to_string() };
         let mut st = Stage {
             pen: Pen { g: &self.g, p, ui: &mut self.ui, t: &t },
@@ -2679,7 +2775,7 @@ impl App {
         if let Some(v) = &mut self.view {
             // A dark picture has light words over it, also in the light look.
             v.paint(&mut st);
-            if self.kind == Kind::Picture && v.shape().is_some() && !self.s.yes("photo-bar") {
+            if self.kind == Kind::Picture && v.shape().is_some() && v.hides_bar() && !self.s.yes("photo-bar") {
                 if self.list.len() > 1 {
                     side_buttons(&mut st);
                 }
@@ -2712,14 +2808,33 @@ impl App {
             let t = pen.t;
             title_buttons(&mut pen, self.hwnd, whole.w, 3, self.active);
             let several = labels.len() > 1;
-            let x = 12.0;
-            let name = title;
-            let room = whole.w - 3.0 * BUTTON - 24.0;
-            let count = match self.path.as_ref().and_then(|p| self.list.iter().position(|q| q == p)) {
-                Some(i) if self.list.len() > 1 && !several => {
-                    format!("{} of {}", files::number_words(i as u64 + 1), files::number_words(self.list.len() as u64))
+            // At the left there is the way to all of them.
+            let x = if to_gallery { 40.0 } else { 12.0 };
+            if to_gallery {
+                let on = gallery.is_some();
+                let name = if on { "Back to the picture (G)" } else { "Gallery (G)" };
+                if pen.icon_button("gallery", icons::GALLERY, rect(4.0, 0.0, 32.0, 32.0), name, false, true) {
+                    cmds.push(Cmd::Gallery);
                 }
-                _ => String::new(),
+                tabs::keep_free(0.0, 38.0, s);
+            }
+            let name = title;
+            let room = whole.w - 3.0 * BUTTON - 12.0 - x;
+            // Songs are counted without the pictures of covers between them.
+            let song = self.kind == Kind::Audio;
+            let counts =
+                |p: &&PathBuf| !song || Some(*p) == self.path.as_ref() || files::kind_by_name(p) == Some(Kind::Audio);
+            let count = match self
+                .path
+                .as_ref()
+                .filter(|_| gallery.is_none())
+                .and_then(|p| self.list.iter().filter(counts).position(|q| q == p))
+            {
+                Some(i) if self.list.iter().filter(counts).nth(1).is_some() && !several => {
+                    let all = self.list.iter().filter(counts).count() as u64;
+                    format!("{} of {}", files::number_words(i as u64 + 1), files::number_words(all))
+                }
+                _ => gallery.map(|n| files::number_words(n as u64)).unwrap_or_default(),
             };
             let count = if !several && self.view.as_ref().is_some_and(|v| v.unsaved()) {
                 "Not saved".to_string()
@@ -2791,20 +2906,30 @@ impl App {
             self.menu = None;
             cmds.push(c);
         }
-        if let Some(q) = &self.question {
+        if let Some(q) = &mut self.question {
             pen.p.fill(whole, BLACK.alpha(if t.dark { 0.5 } else { 0.3 }));
             pen.ui.ground(whole, "question");
             let w = 448f32.min(whole.w - 16.0);
-            let high = pen.g.height(&q.text, TEXT, w - 48.0);
-            let h = 24.0 + 28.0 + 8.0 + high + 24.0 + 32.0 + 24.0;
+            let high = if q.text.is_empty() { 0.0 } else { pen.g.height(&q.text, TEXT, w - 48.0) };
+            let above = if q.field.is_some() { 32.0 + if high > 0.0 { 8.0 } else { 0.0 } } else { 0.0 };
+            let h = 24.0 + 28.0 + 8.0 + above + high + 24.0 + 32.0 + 24.0;
             let r = rect(((whole.w - w) / 2.0).round(), ((whole.h - h) / 2.0).round(), w, h);
             pen.p.round(r, 8.0, if t.dark { rgb(0x2c2c2c) } else { rgb(0xf9f9f9) });
             pen.p.text(pen.g, &q.title, SUBTITLE, rect(r.x + 24.0, r.y + 22.0, w - 48.0, 28.0), Align::Left, t.text);
-            pen.p.lines(pen.g, &q.text, TEXT, rect(r.x + 24.0, r.y + 60.0, w - 48.0, high), Align::Left, t.text);
+            if let Some(f) = &mut q.field
+                && pen.field("answer field", f, rect(r.x + 24.0, r.y + 60.0, w - 48.0, 32.0), "Name").changed
+            {
+                q.text.clear();
+            }
+            let under = rect(r.x + 24.0, r.y + 60.0 + above, w - 48.0, high);
+            pen.p.lines(pen.g, &q.text, TEXT, under, Align::Left, t.text);
             let y = r.bottom() - 24.0 - 32.0;
             let red = if t.dark { (rgb(0xff99a4), BLACK) } else { (rgb(0xc42b1c), WHITE) };
-            let red =
-                if t.contrast || q.other.is_some() || q.button == "Download" { (t.accent, t.on_accent) } else { red };
+            let red = if t.contrast || q.other.is_some() || q.field.is_some() || q.button == "Download" {
+                (t.accent, t.on_accent)
+            } else {
+                red
+            };
             let mut left = r.right() - 24.0 - 200.0;
             if let Some((words, cmd)) = &q.other {
                 if pen.button("other", words, rect(left, y, 96.0, 32.0), false) {

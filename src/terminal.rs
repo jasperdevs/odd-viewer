@@ -441,6 +441,13 @@ fn text_as(p: &Path, kind: Kind) -> Result<String, Trouble> {
             let data = std::fs::read(p).map_err(|e| ("in-use", crate::picture::decode::why(&e)))?;
             Ok(String::from_utf8_lossy(&crate::views::text::read_text(data).0).into_owned())
         }
+        // What is written in a photo or on a screen.
+        Kind::Picture => {
+            let damaged = || ("damaged", "This picture can't be read.".to_string());
+            let pic = crate::picture::decode::file(p, &|| true).map_err(|_| damaged())?;
+            let seen = crate::views::picture::turned(&pic.levels[0], pic.turn);
+            crate::ocr::read(&seen).map_err(|w| ("no-text", w))
+        }
         _ => Err(("no-text", "There is no text in this kind of file.".into())),
     }
 }

@@ -123,6 +123,8 @@ Names and what they can be:
   video-arrows  seek, next
   remember      yes, no
   repeat        yes, no
+  next-song     yes, no
+  shuffle       yes, no
   subtitles     yes, no
   lyrics        yes, no
   hardware      yes, no
