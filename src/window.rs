@@ -135,6 +135,16 @@ pub fn calc_size(hwnd: HWND, l: LPARAM, full: bool) -> LRESULT {
         let r = DefWindowProcW(hwnd, WM_NCCALCSIZE, WPARAM(1), l);
         let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
         p.rgrc[0].top = top;
+        if !IsZoomed(hwnd).as_bool() {
+            // Windows keeps a thin line at the sides for itself. It is ours, so nothing is around the picture.
+            let mut line = 0u32;
+            let asked =
+                DwmGetWindowAttribute(hwnd, DWMWA_VISIBLE_FRAME_BORDER_THICKNESS, &mut line as *mut _ as *mut _, 4);
+            let line = if asked.is_ok() && line > 0 { line.min(4) as i32 } else { 1 };
+            p.rgrc[0].left -= line;
+            p.rgrc[0].right += line;
+            p.rgrc[0].bottom += line;
+        }
         if IsZoomed(hwnd).as_bool() {
             let dpi = GetDpiForWindow(hwnd);
             p.rgrc[0].top +=

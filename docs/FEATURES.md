@@ -10,7 +10,7 @@ It looks into a file before it believes the name. A file it does not know is sho
 |---|---|
 | picture | jpg jpeg jpe jfif jif png apng gif webp bmp dib ico cur tif tiff tga dds pnm pbm pgm ppm pam qoi exr hdr ff farbfeld svg svgz jxl avif avifs heic heif hif jp2 j2k jpf jpx jpm j2c jpc psd psb jxr wdp hdp kra ora pcx sgi rgb bw xbm xpm xwd dpx cin jls pgx ras sun wbmp fits fit cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf mrw mef mos iiq 3fr fff rwl kdc dcr gpr raw ani icns emf wmf emz wmz eps epsf epsi ps dxf dwg sketch fig xd blend blend1 afphoto afdesign afpub af procreate cdr clip skp indd pages key numbers odg otg xmind mscz ggb |
 | video | mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg m2v mpe m1v ts m2ts mts mt2s vob ogv ogm 3gp 3g2 rm rmvb divx xvid mxf dv y4m ivf nut wtv amv m4s h264 h265 264 265 hevc obu bik mjpeg mjpg |
-| sound | mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta spx tak dsf dff ra mod xm it s3m w64 thd |
+| sound | mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta spx tak dsf dff ra mod xm it s3m w64 thd mid midi kar rmi |
 | pdf | pdf |
 | document | md markdown mdown mkd mdx docx docm dotx dotm odt ott fodt epub pptx pptm ppsx ppsm potx potm odp otp fodp rtf ipynb eml emlx mbox msg oft doc dot ppt pps pot fb2 fbz mobi azw azw3 prc html htm xhtml shtml xht mht mhtml vcf vcard ics ical ifb vcs torrent url webloc website |
 | table | csv tsv xlsx xlsm xlsb xls ods xltx xltm xlam xlt xla ots fods db sqlite sqlite3 db3 parquet |
@@ -38,9 +38,10 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | One window | A file you open takes the place of the one before. | `one-window` |
 | Look | Light, dark, or the same as Windows. | `theme` |
 | Animations | Menus and pages move softly. | `animations` |
-| Bar with the tools | Over pictures and videos. | `bar` |
+| Bar with the tools | Over videos, and over photos if they have one. | `bar` |
+| Bar under photos | Without it, a right-click has everything. | `photo-bar` |
 | Window fits the picture | It takes the shape of each picture and video. | `window-fits` |
-| See-through window | Around a picture, what is behind shines through. | `glass` |
+| See-through window | Around a small picture you see what is behind, and not black. | `glass` |
 | Go around | After the last file comes the first one again. | `around` |
 | Ask before deleting | Files go to the Recycle Bin either way. | `ask-delete` |
 | Size | How large a picture is when it opens. | `zoom` |
@@ -96,7 +97,16 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | One picture on, one back | Dot, comma |
 | Louder, quieter | Up, Down |
 | Sound off | M |
-| Subtitles | C |
+| Subtitles, or make captions | C |
+
+### Text
+
+| | |
+|---|---|
+| Write in it, and stop | E, Esc |
+| Save, save as | Ctrl+S, Ctrl+Shift+S |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Find and replace | Ctrl+H |
 
 ### PDFs
 

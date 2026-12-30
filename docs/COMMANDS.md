@@ -106,6 +106,7 @@ Names and what they can be:
   animations    yes, no
   window-fits   yes, no
   glass         yes, no
+  photo-bar     yes, no
   bar           rests, always
   one-window    yes, no
   around        yes, no

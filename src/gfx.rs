@@ -523,6 +523,20 @@ impl Painter {
         unsafe { self.dc.FillRoundedRectangle(&shape, self.ink(c)) }
     }
 
+    /// A picture with round corners.
+    pub fn picture(&self, b: &ID2D1Bitmap1, r: Rect, radius: f32) {
+        unsafe {
+            let s = b.GetSize();
+            let to = Matrix3x2 { M11: r.w / s.width, M12: 0.0, M21: 0.0, M22: r.h / s.height, M31: r.x, M32: r.y };
+            let how = D2D1_BRUSH_PROPERTIES { opacity: self.opacity.get(), transform: to };
+            if let Ok(brush) = self.dc.CreateBitmapBrush(b, None, Some(&how)) {
+                brush.SetInterpolationMode1(D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC);
+                let shape = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+                self.dc.FillRoundedRectangle(&shape, &brush);
+            }
+        }
+    }
+
     pub fn outline(&self, r: Rect, radius: f32, width: f32, c: Color) {
         let r = r.inset(width / 2.0);
         let shape = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };

@@ -155,7 +155,7 @@ fn safe(name: &str) -> PathBuf {
     if out.as_os_str().is_empty() { "file".into() } else { out }
 }
 
-fn folder_for(path: &Path) -> PathBuf {
+pub(crate) fn folder_for(path: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
     path.hash(&mut h);

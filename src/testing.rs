@@ -186,6 +186,9 @@ impl Test {
                     self.say(&all.join("\n"));
                 }
                 "quit" => {
+                    if let Some(v) = &mut a.view {
+                        v.forget();
+                    }
                     a.run(crate::view::Cmd::Close);
                     return;
                 }

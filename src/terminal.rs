@@ -387,6 +387,10 @@ fn info(p: &Path) -> Result<Value, Trouble> {
             }
             (v["width"], v["height"]) = (w.into(), h.into());
         }
+        Kind::Audio if crate::midi::is_midi(p) => {
+            let s = crate::midi::seconds(p).map_err(damaged)?;
+            v["seconds"] = ((s * 1000.0).round() / 1000.0).into();
+        }
         Kind::Video | Kind::Audio => {
             let (w, h, s) = crate::preview::about(p).ok_or_else(|| damaged(crate::picture::decode::DAMAGED.into()))?;
             if kind == Kind::Video && w > 0 {

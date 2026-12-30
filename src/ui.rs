@@ -44,6 +44,7 @@ pub mod icons {
     pub const CAPTIONS: char = '\u{ED1E}';
     pub const REPEAT: char = '\u{E8EE}';
     pub const SPEED: char = '\u{EC57}';
+    pub const EDIT: char = '\u{E70F}';
     pub const SAVE: char = '\u{E74E}';
     pub const WRAP: char = '\u{E751}';
     pub const FILE: char = '\u{E8A5}';

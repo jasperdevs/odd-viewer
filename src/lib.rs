@@ -2,11 +2,14 @@
 
 mod app;
 mod archive;
+mod captions;
 pub mod commands;
 mod doc;
+mod edit;
 mod files;
 mod gfx;
 mod highlight;
+mod midi;
 mod model;
 mod more;
 mod mpv;

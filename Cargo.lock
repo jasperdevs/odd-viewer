@@ -1291,6 +1291,8 @@ dependencies = [
  "resvg",
  "ruzstd",
  "serde_json",
+ "sha2",
+ "ureq",
  "velopack",
  "windows 0.62.2",
  "windows-core 0.62.2",

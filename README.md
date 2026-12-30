@@ -118,7 +118,7 @@ Measured on December 29, 2026, inside the app, on a PC with Windows 11 and an RT
 
 ## It stays on your PC
 
-OddViewer sends nothing. It only goes online when you ask it to look for a new version. A file that points to something on the internet does not get it.
+OddViewer sends nothing. It only goes online when you ask it to look for a new version, or to get what it needs for captions. Captions are made on your PC, and the sound never leaves it. A file that points to something on the internet does not get it.
 
 ## In the terminal too
 

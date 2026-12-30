@@ -22,7 +22,7 @@ impl Preview {
     }
 
     pub fn want(&mut self, at: f64) {
-        if (at - self.last).abs() > 0.2 {
+        if (at - self.last).abs() > 0.02 {
             self.last = at;
             let _ = self.ask.send(at);
         }
@@ -171,23 +171,35 @@ fn work(path: String, asked: Receiver<f64>, send: Sender<Shot>) {
     if !q.ready(5.0) {
         return;
     }
-    while let Ok(mut at) = asked.recv() {
+    let mut next = asked.recv().ok();
+    while let Some(mut at) = next.take() {
         // Only the newest wish counts.
         while let Ok(newer) = asked.try_recv() {
             at = newer;
         }
-        q.tell(&["seek", &format!("{at:.2}"), "absolute+keyframes"]);
-        if !q.ready(2.0) {
-            continue;
-        }
-        let Some((w, h)) = q.size() else { return };
-        let scale = (320.0 / w).min(240.0 / h);
-        let (w, h) = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
-        if let Some(d) = q.shot(w, h) {
-            if send.send((at, w, h, d)).is_err() {
-                return;
+        // First one that is near and quick to get, then the very one. Where the hand still moves, near is enough.
+        for how in ["absolute+keyframes", "absolute+exact"] {
+            let exact = how == "absolute+exact";
+            q.tell(&["seek", &format!("{at:.3}"), how]);
+            if !q.ready(if exact { 4.0 } else { 2.0 }) {
+                break;
             }
-            crate::app::wake();
+            let Some((w, h)) = q.size() else { return };
+            let scale = (480.0 / w).min(360.0 / h);
+            let (w, h) = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
+            if let Some(d) = q.shot(w, h) {
+                if send.send((at, w, h, d)).is_err() {
+                    return;
+                }
+                crate::app::wake();
+            }
+            next = asked.try_recv().ok();
+            if next.is_some() {
+                break;
+            }
+        }
+        if next.is_none() {
+            next = asked.recv().ok();
         }
     }
 }

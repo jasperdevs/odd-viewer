@@ -34,14 +34,26 @@ pub struct VideoView {
     remember: bool,
     subtitles_off: bool,
     words_up: bool,
+    /// What the player was asked for last while the line is held, and if it is the very picture.
+    asked: Option<(f64, bool)>,
+    /// The button went down on the video, and the mouse has not moved since.
+    clicked: bool,
+    moved: Instant,
+    /// Captions in the making, and how far they are.
+    captions: Option<(crate::captions::Job, f64)>,
+    captions_read: Instant,
+    looked: bool,
     /// What Windows says about its size, until the player knows.
     pub guess: Option<(f32, f32)>,
 }
 
+/// What the captions are called in the list.
+const MADE: &str = "Made from the sound";
+
 const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
 impl VideoView {
-    pub fn new(player: Rc<Player>, path: &Path, kind: Kind, s: &Settings) -> VideoView {
+    pub fn new(player: Rc<Player>, path: &Path, sound: Option<&Path>, kind: Kind, s: &Settings) -> VideoView {
         let start = if s.yes("remember") { s.place_of(path) } else { 0.0 };
         player.set_text("vid", "auto");
         player.set_text("sid", if s.yes("subtitles") { "auto" } else { "no" });
@@ -55,7 +67,7 @@ impl VideoView {
         let (top, bottom) = if kind == Kind::Audio { (0.1, 0.34) } else { (0.0, 0.0) };
         player.set_number("video-margin-ratio-top", top);
         player.set_number("video-margin-ratio-bottom", bottom);
-        let number = player.open(path, start);
+        let number = player.open(sound.unwrap_or(path), start);
         VideoView {
             now: player.now(),
             player,
@@ -77,6 +89,12 @@ impl VideoView {
             remember: s.yes("remember"),
             subtitles_off: !s.yes("subtitles"),
             words_up: false,
+            captions: None,
+            captions_read: Instant::now(),
+            looked: false,
+            asked: None,
+            clicked: false,
+            moved: Instant::now(),
             guess: None,
         }
     }
@@ -132,12 +150,104 @@ impl VideoView {
         self.now.tracks.iter().filter(|t| t.kind == kind).cloned().collect()
     }
 
+    fn wish(&self) -> crate::captions::Wish {
+        let track = self.now.tracks.iter().find(|t| t.kind == "audio" && t.on).map(|t| t.id);
+        crate::captions::Wish { track, language: None }
+    }
+
+    fn made(&self) -> Option<crate::mpv::Track> {
+        self.now.tracks.iter().find(|t| t.kind == "sub" && t.name.contains(MADE)).cloned()
+    }
+
+    /// Takes what was made before, or starts to listen.
+    fn make_captions(&mut self) {
+        if !self.now.tracks.iter().any(|t| t.kind == "audio") {
+            return self.tell("This video has no sound".into());
+        }
+        let wish = self.wish();
+        if let Some(p) = crate::captions::kept(&self.path, &wish) {
+            return self.take_captions(&p, true);
+        }
+        if !crate::captions::missing().is_empty() {
+            return crate::app::post(|a| a.ask_for_captions());
+        }
+        let number = self.number;
+        let news = move |n| {
+            crate::app::post(move |a| {
+                if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>())
+                    && v.number == number
+                {
+                    v.hear(n);
+                    crate::app::wake();
+                }
+            });
+        };
+        match crate::captions::start(&self.path, self.time(), &wish, news) {
+            Ok(job) => {
+                self.captions = Some((job, 0.0));
+                self.tell("Listening. The first words come in a few seconds".into());
+            }
+            Err(why) => self.tell(why),
+        }
+    }
+
+    fn take_captions(&mut self, p: &Path, show: bool) {
+        if std::fs::metadata(p).is_ok_and(|m| m.len() == 0) {
+            return self.tell("Nobody speaks in this video".into());
+        }
+        if let Some(old) = self.made() {
+            self.player.tell(&["sub-remove", &old.id.to_string()]);
+        }
+        self.player.tell(&["sub-add", &p.to_string_lossy(), if show { "select" } else { "auto" }, MADE]);
+    }
+
+    fn hear(&mut self, n: crate::captions::News) {
+        use crate::captions::News::*;
+        let Some((job, done)) = &mut self.captions else { return };
+        match n {
+            Heard(s) => *done = s,
+            Line(_) => {
+                let file = job.file.clone();
+                self.now = self.player.now();
+                match self.made() {
+                    // The player says a little later that it has them.
+                    None if self.captions_read.elapsed().as_millis() > 1500 => {
+                        self.captions_read = Instant::now();
+                        self.take_captions(&file, true);
+                    }
+                    Some(t) if t.on && self.captions_read.elapsed().as_millis() > 700 => {
+                        self.captions_read = Instant::now();
+                        self.player.tell(&["sub-reload", &t.id.to_string()]);
+                    }
+                    _ => {}
+                }
+            }
+            Done(p) => {
+                self.captions = None;
+                self.now = self.player.now();
+                let show = self.made().is_none_or(|t| t.on);
+                self.take_captions(&p, show);
+            }
+            Failed(why) => {
+                self.captions = None;
+                self.tell(why);
+            }
+        }
+    }
+
     fn subtitle_items(&self) -> Vec<Item> {
         let subs = self.of_kind("sub");
         let none = !subs.iter().any(|t| t.on);
         let mut m = vec![Item { on: none, ..item(' ', "No subtitles", "", Cmd::Subtitle(0)) }];
         m.extend(subs.into_iter().map(|t| Item { on: t.on, ..item(' ', &t.name, "", Cmd::Subtitle(t.id)) }));
         m.push(line());
+        m.push(match &self.captions {
+            Some((_, done)) => {
+                let percent = (done / self.now.length.max(1.0) * 100.0).min(99.0);
+                item(icons::CLOSE, &format!("Stop making captions, {percent:.0}%"), "", Cmd::Captions)
+            }
+            None => item(icons::CAPTIONS, "Make captions from the sound", "", Cmd::Captions),
+        });
         m.push(item(icons::FOLDER, "Choose a file...", "", Cmd::SubtitleFile));
         let sounds = self.of_kind("audio");
         if sounds.len() > 1 {
@@ -169,21 +279,32 @@ impl VideoView {
         let moved = st.pen.slider("timeline", (t / long) as f32, line, "Position", 4.0);
         if let Some(v) = moved {
             let to = v as f64 * long;
-            if !self.dragging {
+            let first = !self.dragging;
+            if first {
                 self.dragging = true;
+                self.asked = None;
                 self.was_playing = self.playing();
                 self.player.set("pause", true);
             }
             let far = self.wanted.is_none_or(|(w, _)| (w - to).abs() > 0.01);
-            if far && !self.now.seeking && self.last_jump.elapsed().as_millis() > 30 {
-                self.jump(to, false);
+            if far {
+                self.moved = Instant::now();
             }
             self.wanted = Some((to, Instant::now()));
+            // While the hand moves, near is enough and never waits. Where it rests, it is the very picture.
+            let exact = first || self.moved.elapsed().as_millis() > 90;
+            let new = self.asked.is_none_or(|(t, e)| (t - to).abs() > 0.01 || (exact && !e));
+            if new && !self.now.seeking && (first || self.last_jump.elapsed().as_millis() > 30) {
+                self.jump(to, exact);
+                self.asked = Some((to, exact));
+            }
             st.pen.ui.again = true;
         } else if self.dragging {
             self.dragging = false;
             let to = self.wanted.map_or(t, |w| w.0);
-            self.jump(to, true);
+            if self.asked.take().is_none_or(|(a, e)| !e || (a - to).abs() > 0.01) {
+                self.jump(to, true);
+            }
             if self.was_playing {
                 self.player.set("pause", false);
             }
@@ -191,53 +312,46 @@ impl VideoView {
         // What is there, before you go there.
         if st.pen.ui.hot == key || self.dragging {
             let x = st.pen.ui.x.clamp(line.x, line.right());
+            st.pen.p.round(rect(x - 1.0, line.y + line.h / 2.0 - 7.0, 2.0, 14.0), 1.0, st.pen.t.text.alpha(0.7));
             let at = ((x - line.x) / line.w) as f64 * long;
             self.show_preview(st, x, line.y, at);
         }
     }
 
+    /// A card over the line: the picture, and under it the time. Its middle is where the mouse is.
     fn show_preview(&mut self, st: &mut Stage, x: f32, y: f32, at: f64) {
-        let mut top = y - 12.0;
+        use windows::Win32::Graphics::Direct2D::Common::*;
+        use windows::Win32::Graphics::Direct2D::*;
         if self.now.picture && self.kind == Kind::Video {
             let p = self.preview.get_or_insert_with(|| crate::preview::Preview::new(&self.path));
             p.want(at);
             if let Some((t, w, h, data)) = p.take() {
-                let props = pixel_props(
-                    windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE,
-                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_NONE,
-                );
-                let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: w, height: h };
+                let props = pixel_props(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
+                let size = D2D_SIZE_U { width: w, height: h };
                 let b = unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props) };
                 self.preview_bitmap = b.ok().map(|b| (t, b));
             }
-            if let Some((_, b)) = &self.preview_bitmap {
-                let s = unsafe { b.GetSize() };
-                let (w, h) = (s.width / 2.0 * 1.25, s.height / 2.0 * 1.25);
-                let left = (x - w / 2.0).clamp(st.area.x + 8.0, (st.area.right() - w - 8.0).max(st.area.x + 8.0));
-                let r = rect(left.round(), (top - h - 8.0).round(), w, h);
-                st.pen.p.round(r.inset(-4.0), 8.0, st.pen.t.popup);
-                unsafe {
-                    st.pen.p.dc.DrawBitmap(
-                        b,
-                        Some(&r.d2d()),
-                        st.bar,
-                        windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
-                        None,
-                    )
-                };
-                top = r.bottom() + 4.0 - 26.0;
-            }
         }
-        let w = st.pen.g.width(&time_words(at), SMALL) + 16.0;
-        let b = rect(
-            (x - w / 2.0).round(),
-            (top - 2.0 - if self.preview_bitmap.is_some() { 0.0 } else { 24.0 }).round(),
-            w,
-            24.0,
-        );
-        st.pen.p.round(b, 4.0, st.pen.t.popup);
-        st.pen.p.text(st.pen.g, &time_words(at), SMALL, b, Align::Center, st.pen.t.text);
+        let words = if self.now.length < 60.0 { format!("0:{at:04.1}") } else { time_words(at) };
+        let (mut w, mut h) = (st.pen.g.width(&words, SMALL) + 20.0, 26.0);
+        let mut picture = None;
+        if let Some((_, b)) = &self.preview_bitmap {
+            let s = unsafe { b.GetSize() };
+            // Not larger than a third of a small window.
+            let k = (st.area.w * 0.4 / s.width).min(st.area.h * 0.34 / s.height).min(0.5);
+            let (pw, ph) = ((s.width * k).round(), (s.height * k).round());
+            (w, h) = (w.max(pw + 8.0), ph + 4.0 + h);
+            picture = Some((b.clone(), pw, ph));
+        }
+        let left = (x - w / 2.0).clamp(st.area.x + 8.0, (st.area.right() - w - 8.0).max(st.area.x + 8.0));
+        let card = rect(left.round(), (y - 12.0 - h).round(), w, h);
+        st.pen.p.round(card, 8.0, st.pen.t.popup);
+        if let Some((b, pw, ph)) = picture {
+            let r = rect((card.x + (w - pw) / 2.0).round(), card.y + 4.0, pw, ph);
+            st.pen.p.picture(&b, r, 5.0);
+        }
+        let under = rect(card.x, card.bottom() - 26.0, card.w, 26.0);
+        st.pen.p.text(st.pen.g, &words, SMALL, under, Align::Center, st.pen.t.text);
     }
 }
 
@@ -248,6 +362,17 @@ impl View for VideoView {
             self.now = Now { volume: self.now.volume, ..Default::default() };
         }
         self.room = (st.area.w, st.area.h);
+        // Captions that were made another time come back by themselves.
+        if self.now.started && !self.looked && self.kind == Kind::Video {
+            self.looked = true;
+            if st.s.yes("subtitles")
+                && self.of_kind("sub").is_empty()
+                && let Some(p) = crate::captions::kept(&self.path, &self.wish())
+                && std::fs::metadata(&p).is_ok_and(|m| m.len() > 0)
+            {
+                self.take_captions(&p, true);
+            }
+        }
         if let Some((_, since)) = self.wanted
             && !self.dragging
             && ((!self.now.seeking && since.elapsed().as_millis() > 150) || since.elapsed().as_secs() > 3)
@@ -410,9 +535,15 @@ impl View for VideoView {
 
     fn press(&mut self, x: f32, y: f32, _m: Mods, _clicks: u32) {
         self.grab = Some((x, y, self.pan));
+        self.clicked = true;
+    }
+
+    fn click(&mut self) -> Option<Cmd> {
+        (std::mem::take(&mut self.clicked) && self.kind == Kind::Video).then_some(Cmd::Play)
     }
 
     fn drag(&mut self, x: f32, y: f32) {
+        self.clicked &= self.grab.is_some_and(|(gx, gy, _)| (x - gx).abs() + (y - gy).abs() < 4.0);
         if let Some((gx, gy, p)) = self.grab
             && self.zoom > 0.0
         {
@@ -489,7 +620,9 @@ impl View for VideoView {
             Cmd::Sound(i) => self.player.set_text("aid", &i.to_string()),
             Cmd::Subtitle(-1) => {
                 let subs = self.of_kind("sub");
-                if subs.is_empty() {
+                if subs.is_empty() && self.captions.is_none() && self.kind == Kind::Video {
+                    self.make_captions();
+                } else if subs.is_empty() {
                     self.tell("No subtitles".into());
                 } else {
                     let next = subs.iter().position(|t| t.on).map_or(0, |i| i + 1);
@@ -504,6 +637,8 @@ impl View for VideoView {
                 self.player.set_text("sid", &if *i == 0 { "no".to_string() } else { i.to_string() });
                 self.subtitles_off = *i == 0;
             }
+            Cmd::Captions if self.captions.take().is_some() => self.tell("Stopped making captions".into()),
+            Cmd::Captions => self.make_captions(),
             Cmd::SubtitleFile => {
                 let hwnd = hwnd.0 as isize;
                 crate::app::post_outside(move || {
