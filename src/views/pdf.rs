@@ -494,7 +494,7 @@ impl View for PdfView {
             }
             self.to = self.spot(x, y).0;
         }
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         let all = *self.tops.last().unwrap();

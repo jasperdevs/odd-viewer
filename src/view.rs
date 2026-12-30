@@ -236,6 +236,45 @@ pub struct Shape {
     pub grows: bool,
 }
 
+/// A place in a file by its words. They are the same in the finished page and in the text it is made from.
+pub struct Here {
+    pub words: String,
+    /// How far down it is, from 0 to 1.
+    pub part: f64,
+    /// It was chosen with the mouse, and stays chosen.
+    pub picked: bool,
+}
+
+impl Here {
+    /// Where the words are in another form of the same text, as near to the same place as possible.
+    pub fn find(&self, all: &str) -> Option<std::ops::Range<usize>> {
+        let near = |w: &str| {
+            let at = (self.part * all.len() as f64) as usize;
+            memchr::memmem::find_iter(all.as_bytes(), w.as_bytes()).take(5000).min_by_key(|p| p.abs_diff(at))
+        };
+        let whole = self.words.trim();
+        if self.picked
+            && let Some(p) = near(whole).filter(|_| !whole.is_empty())
+        {
+            return Some(p..p + whole.len());
+        }
+        // Signs for bold, links, and headings stand between the words. So the longest row without them is looked for.
+        let words: Vec<&str> = whole.split(|c: char| c.is_whitespace() || "*_`#<>[]()|".contains(c)).take(60).collect();
+        let words: Vec<&str> = words.into_iter().filter(|w| !w.is_empty()).collect();
+        for n in [6, 4, 3, 2, 1] {
+            for w in words.windows(n).take(12) {
+                let w = w.join(" ");
+                if w.len() >= 4
+                    && let Some(p) = near(&w)
+                {
+                    return Some(p..p + w.len());
+                }
+            }
+        }
+        None
+    }
+}
+
 /// Makes the same picture for the new graphics card.
 pub type Carry<'a> = &'a dyn Fn(&ID2D1Bitmap1) -> Option<ID2D1Bitmap1>;
 
@@ -293,6 +332,11 @@ pub trait View {
         None
     }
     fn go_to_spot(&mut self, _spot: (f64, f64)) {}
+    /// Where you read, for when the same file is shown in another way.
+    fn here(&self) -> Option<Here> {
+        None
+    }
+    fn go_here(&mut self, _h: &Here) {}
     /// The picture lies under the window and not in it.
     fn has_hole(&self) -> bool {
         false

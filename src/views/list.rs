@@ -249,7 +249,7 @@ impl View for ListView {
             st.say("", if self.all.is_some() { "The archive is empty." } else { "The folder is empty." });
         }
         let all = self.lines.len() as f32 * ROW + 76.0;
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         let want = self.at + by;

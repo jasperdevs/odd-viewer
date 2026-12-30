@@ -148,9 +148,27 @@ impl PictureView {
     fn zoom_at(&mut self, to: f32, x: f32, y: f32) {
         let least = (self.fit() * 0.5).min(0.1).max(8.0 / self.size().0.max(self.size().1));
         self.to = to.clamp(least, self.most());
-        // Real size and the whole picture hold a little, so that you can hit them.
         self.mode = Mode::Free;
         self.anchor = Some((x, y, (x - self.place.x) / self.place.zoom, (y - self.place.y) / self.place.zoom));
+    }
+
+    /// Larger or smaller, step by step. The whole picture and its real size hold, so that you can't miss them.
+    fn zoom_by(&mut self, by: f32, x: f32, y: f32) {
+        let (now, fit) = (self.to, self.fit());
+        let mut to = now * by;
+        for stop in [fit, 1.0] {
+            // A step that ends close to it, or goes past it, ends there.
+            if (now < stop * 0.999 && to > stop * 0.97) || (now > stop * 1.001 && to < stop * 1.03) {
+                to = stop;
+                break;
+            }
+        }
+        // Smaller than the whole picture there is nothing to see.
+        let least = fit.min(1.0).min(now);
+        self.zoom_at(to.max(least), x, y);
+        if self.to == fit {
+            self.mode = Mode::Fit;
+        }
     }
 
     fn middle(&self) -> (f32, f32) {
@@ -177,7 +195,7 @@ impl PictureView {
         if self.place.zoom != self.to {
             let left = (self.to / self.place.zoom).ln();
             if smooth && left.abs() > 0.002 {
-                self.place.zoom *= (left * (1.0 - (-dt * 22.0).exp())).exp();
+                self.place.zoom *= (left * (1.0 - (-dt * 38.0).exp())).exp();
                 more = true;
             } else {
                 self.place.zoom = self.to;
@@ -442,7 +460,7 @@ impl View for PictureView {
         self.room = (st.area.w * st.scale, st.area.h * st.scale);
         self.scale = st.scale;
         self.step_frame();
-        let smooth = st.pen.ui.animate;
+        let smooth = st.pen.ui.glide;
         if self.animate(st.pen.ui.dt, smooth) {
             st.pen.ui.again = true;
         }
@@ -521,7 +539,7 @@ impl View for PictureView {
             self.settle();
             return None;
         }
-        self.zoom_at(self.to * 1.25f32.powf(dy), x * self.scale, y * self.scale);
+        self.zoom_by(1.25f32.powf(dy), x * self.scale, y * self.scale);
         None
     }
 
@@ -544,7 +562,7 @@ impl View for PictureView {
     fn cmd(&mut self, c: &Cmd, hwnd: HWND, _s: &mut Settings) -> bool {
         let (mx, my) = self.middle();
         match c {
-            Cmd::Zoom(by) => self.zoom_at(self.to * by, mx, my),
+            Cmd::Zoom(by) => self.zoom_by(*by, mx, my),
             Cmd::ZoomTo(z) => self.zoom_at(*z, mx, my),
             Cmd::Fit => {
                 // Pressed twice, it goes to the real size and back.

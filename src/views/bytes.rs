@@ -61,7 +61,7 @@ impl View for BytesView {
         let fits = |per: u64| (digits as f32 + 4.0 + per as f32 * 4.0 + per as f32 / 8.0) * letter + 40.0 <= a.w;
         self.per = [32, 16, 8].into_iter().find(|p| fits(*p)).unwrap_or(4);
         self.rows = ((a.h - 8.0) / row) as f64;
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.05 { self.rest } else { by };
         self.rest -= by;
         let want = self.top + by;

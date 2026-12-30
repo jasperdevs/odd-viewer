@@ -206,6 +206,16 @@ pub struct App {
     folder_changed: Option<std::time::SystemTime>,
     /// Where the view stood before the same file is opened again.
     spot: Option<(f64, f64)>,
+    /// Where you read, while the same file is opened in another way. And what is done as soon as it is there.
+    here: Option<crate::view::Here>,
+    then: Option<Cmd>,
+    /// The text was opened from the finished page, and Esc leads back there.
+    from_page: bool,
+    /// Another program was clicked. A moment later it is known which one.
+    away: Option<Instant>,
+    dragged: Option<Instant>,
+    /// Since when the space bar is down on a video.
+    space: Option<Instant>,
     how: views::As,
     /// The turn that the small picture inside a photo was shown for.
     quick_turn: u64,
@@ -390,6 +400,12 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             bad_paints: 0,
             folder_changed: None,
             spot: None,
+            here: None,
+            then: None,
+            from_page: false,
+            away: None,
+            dragged: None,
+            space: None,
             how: views::As::Itself,
             quick_turn: 0,
             wheel_sum: 0.0,
@@ -464,6 +480,11 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
 /// Nothing when it is already at work, for example while a dialog of Windows is open.
 fn with<T>(what: impl FnOnce(&mut App) -> T) -> Option<T> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.as_mut().map(what)))
+}
+
+/// A button of the mouse is down, or was since the last time this was asked.
+fn clicked() -> bool {
+    [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().fold(false, |c, b| c | unsafe { GetAsyncKeyState(b.0 as i32) != 0 })
 }
 
 fn turn_messages(ready: impl Fn(&mut App) -> bool) {
@@ -596,15 +617,24 @@ impl App {
                         return Some(LRESULT(1));
                     }
                 }
-                WM_KEYUP | WM_KILLFOCUS if self.held => {
-                    self.held = false;
-                    self.dirty = true;
+                WM_KEYUP | WM_KILLFOCUS => {
+                    if std::mem::take(&mut self.held) {
+                        self.dirty = true;
+                    }
+                    if msg == WM_KEYUP {
+                        self.key_up(w.0 as u16);
+                    } else {
+                        self.space = None;
+                        self.hold();
+                    }
+                    return None;
                 }
                 WM_SYSCHAR if w.0 == VK_RETURN.0 as usize => return done,
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => self.restyle(),
                 WM_ACTIVATE => {
                     self.active = w.0 as u16 != 0;
                     self.dirty = true;
+                    self.away = (!self.active && clicked()).then(Instant::now);
                     if self.active {
                         // Changed from the terminal, or in another window.
                         if self.s.look_again() {
@@ -824,6 +854,25 @@ impl App {
     }
 
     /// The buttons go with the mouse. From the picture to the edge of the window it is still here.
+    /// A click outside closes the window, unless something would be lost or it is meant to stay.
+    pub fn click_away(&mut self, test: bool) {
+        let (own, top) = unsafe {
+            let mut id = 0;
+            GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
+            let top = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+            (id == std::process::id() && !test, top)
+        };
+        let busy = self.unsaved() || self.question.is_some() || GETTING.lock().unwrap().is_some();
+        let dragged = self.dragged.is_some_and(|d| d.elapsed().as_secs() < 2);
+        if self.s.yes("click-away")
+            && self.path.is_some()
+            && !(own || top || busy || dragged || self.full.on.get())
+            && (!self.active || test)
+        {
+            self.run(Cmd::Close);
+        }
+    }
+
     fn mouse_gone(&mut self) {
         let mut p = POINT::default();
         if self.test.is_none() && unsafe { GetCursorPos(&mut p).is_ok() && WindowFromPoint(p) == self.hwnd } {
@@ -891,6 +940,14 @@ impl App {
         }
         if let Some((s, g, _)) = self.old.take_if(|o| o.2.elapsed().as_millis() > 60) {
             s.leave(&g);
+        }
+        if self.active {
+            // Forgets the clicks in this window.
+            clicked();
+        }
+        self.hold();
+        if self.away.take_if(|t| t.elapsed().as_millis() > 30).is_some() {
+            self.click_away(false);
         }
         let minimized = unsafe { IsIconic(self.hwnd).as_bool() };
         if let Some(since) = self.slides {
@@ -969,6 +1026,7 @@ impl App {
         self.wheel_sum = 0.0;
         if self.path.as_ref() != Some(&path) {
             (self.spot, self.how) = (None, views::As::Itself);
+            (self.here, self.then, self.from_page) = (None, None, false);
         }
         self.pending = Some(Instant::now());
         self.dirty = true;
@@ -1110,6 +1168,7 @@ impl App {
         if self.keeps_open(move |a| a.open_as(how)) {
             return;
         }
+        self.here = self.view.as_ref().and_then(|v| v.here());
         self.leave_view();
         self.turn += 1;
         self.how = how;
@@ -1188,8 +1247,17 @@ impl App {
         if let Some(spot) = self.spot.take() {
             v.go_to_spot(spot);
         }
+        if let Some(h) = self.here.take() {
+            v.go_here(&h);
+        }
+        let writes = v.as_any().is::<views::text::TextView>();
         self.view = Some(v);
         self.pending = None;
+        match self.then.take() {
+            Some(c) if writes => self.run(c),
+            Some(_) => self.say("This file is too large to change here"),
+            None => {}
+        }
         // Not under a hand that is about to click again.
         self.shape_due = !(self.ui.inside && self.ui.hot != 0 && self.shown);
         self.shape = self.view.as_ref().and_then(|v| v.shape());
@@ -1468,6 +1536,8 @@ impl App {
 
     fn release(&mut self, px: i32, py: i32) {
         let s = self.scale();
+        // Before it is let go, so that a long press is never taken for a click.
+        self.hold();
         self.ui.release(px as f32 / s, py as f32 / s);
         if std::mem::take(&mut self.pressed)
             && let Some(v) = &mut self.view
@@ -1479,6 +1549,33 @@ impl App {
         }
         self.drag_out = None;
         self.dirty = true;
+        self.hold();
+    }
+
+    /// Held down on a video, the mouse or the space bar make it twice as fast until you let go.
+    fn hold(&mut self) {
+        let long = |t: Instant| t.elapsed().as_millis() >= 400;
+        let key = self.space.is_some_and(long);
+        let mouse = self.pressed && long(self.clicks.0);
+        let Some(v) = self.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()) else { return };
+        let on = key || (mouse && (v.is_fast() || v.is_held()));
+        if on != v.is_fast() {
+            v.set_fast(on);
+            if on {
+                self.drag_out = None;
+            }
+            self.dirty = true;
+        }
+    }
+
+    pub fn key_up(&mut self, key: u16) {
+        if key == VK_SPACE.0 && self.space.is_some() {
+            self.hold();
+            self.space = None;
+            let was =
+                self.view.as_mut().is_some_and(|v| v.as_any().downcast_ref::<VideoView>().is_some_and(|v| v.is_fast()));
+            if was { self.hold() } else { self.run(Cmd::Play) }
+        }
     }
 
     /// There is no title bar to take it by, so the whole picture is one.
@@ -1507,6 +1604,7 @@ impl App {
             };
             let _ = go();
         }
+        self.dragged = Some(Instant::now());
         self.ui.cancel();
     }
 
@@ -1603,6 +1701,8 @@ impl App {
                     self.info = false;
                 } else if self.full.on.get() {
                     self.run(Cmd::FullScreen);
+                } else if self.from_page && self.how == views::As::Text {
+                    self.run(Cmd::AsPicture);
                 } else if !self.back.is_empty() {
                     self.run(Cmd::Back);
                 } else {
@@ -1642,6 +1742,13 @@ impl App {
             VK_DELETE if m.shift => Cmd::DeleteForGood,
             VK_DELETE => Cmd::Delete,
             VK_BACK => Cmd::Back,
+            // Short, it plays or pauses when it is let go. Held, it is twice as fast.
+            VK_SPACE if video => {
+                if !again {
+                    self.space = Some(Instant::now());
+                }
+                return true;
+            }
             VK_SPACE => {
                 let plays = self.view.as_mut().is_some_and(|v| {
                     v.as_any().downcast_ref::<PictureView>().is_none_or(|v| v.picture.moving.is_some())
@@ -2036,8 +2143,26 @@ impl App {
             Cmd::AsText => self.open_as(views::As::Text),
             Cmd::AsBytes => self.open_as(views::As::Bytes),
             Cmd::AsPicture => {
-                self.how = views::As::Itself;
+                if self.keeps_open(|a| a.run(Cmd::AsPicture)) {
+                    return;
+                }
+                let here = self.view.as_ref().and_then(|v| v.here());
+                (self.how, self.from_page) = (views::As::Itself, false);
                 self.reopen();
+                // The lines of the text are not the parts of the page.
+                (self.spot, self.here) = (None, here);
+            }
+            Cmd::Edit | Cmd::Replace => {
+                let Some(p) = path else { return };
+                if self.how == views::As::Text || self.pending.is_some() {
+                    return;
+                }
+                if !matches!(self.kind, Kind::Folder) && files::can_write(&p) {
+                    (self.then, self.from_page) = (Some(c), true);
+                    self.open_as(views::As::Text);
+                } else {
+                    self.say("Only files made of text can be changed here");
+                }
             }
             Cmd::Link(to) => {
                 // Only what opens in a browser or a mail program. A file could start a program.
@@ -2500,6 +2625,12 @@ impl App {
         }
         if self.old.is_some() {
             soon(0.07);
+        }
+        if self.away.is_some() {
+            soon(0.035);
+        }
+        if self.kind == Kind::Video && self.pressed || self.space.is_some() {
+            soon(0.05);
         }
         if self.slides.is_some() {
             soon(0.2);

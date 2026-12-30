@@ -106,7 +106,10 @@ impl Test {
                     }
                     self.since = Instant::now();
                     a.key(code(last), m, false);
+                    a.key_up(code(last));
                 }
+                "hold" => drop(a.key(code("space"), Mods::default(), false)),
+                "let-go" => a.key_up(code("space")),
                 "type" => a.type_text(rest),
                 "move" => a.mouse("move", px(n[0]), px(n[1])),
                 "down" => a.mouse("press", px(n[0]), px(n[1])),
@@ -119,6 +122,7 @@ impl Test {
                 "wheel" => a.turn_wheel(px(n[0]), px(n[1]), n[2]),
                 "lose" => a.make_new(),
                 "leave" => a.leave(),
+                "away" => a.click_away(true),
                 "wait" => {
                     self.until = Instant::now() + Duration::from_millis(n[0] as u64);
                     return;

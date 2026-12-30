@@ -39,6 +39,20 @@ fn words(k: Kind) -> &'static str {
     }
 }
 
+/// The icon Windows itself has for such a file. A file should look the same, whatever opens it.
+fn icon(k: Kind) -> &'static str {
+    match k {
+        Kind::Picture => "%SystemRoot%\\System32\\imageres.dll,-72",
+        Kind::Video => "%SystemRoot%\\System32\\imageres.dll,-133",
+        Kind::Audio => "%SystemRoot%\\System32\\imageres.dll,-131",
+        Kind::Document => "%SystemRoot%\\System32\\imageres.dll,-90",
+        Kind::Archive => "%SystemRoot%\\System32\\imageres.dll,-174",
+        Kind::Font => "%SystemRoot%\\System32\\imageres.dll,-124",
+        Kind::Text => "%SystemRoot%\\System32\\imageres.dll,-102",
+        _ => "%SystemRoot%\\System32\\imageres.dll,-2",
+    }
+}
+
 pub fn is_there() -> bool {
     let exe = std::env::current_exe().unwrap_or_default().to_string_lossy().to_lowercase();
     let mut n = 0u32;
@@ -76,7 +90,8 @@ pub fn add() -> bool {
         let name = format!("OddViewer.{}", words(kind).replace(' ', ""));
         let class = format!("{CLASSES}\\{name}");
         ok &= put(&class, "", words(kind));
-        put(&format!("{class}\\DefaultIcon"), "", &format!("{exe},0"));
+        let windows = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
+        put(&format!("{class}\\DefaultIcon"), "", &icon(kind).replace("%SystemRoot%", &windows));
         ok &= put(&format!("{class}\\shell\\open\\command"), "", &command);
         for e in list {
             // These start something. Windows must go on doing that.

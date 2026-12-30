@@ -125,6 +125,8 @@ pub struct Ui {
     fades: HashMap<Id, f32>,
     pub dt: f32,
     pub animate: bool,
+    /// Zooming and scrolling glide for a moment, so that the eye can follow. This is no decoration.
+    pub glide: bool,
     /// Something still moves: draw again.
     pub again: bool,
     pub cursor: Cursor,
@@ -161,6 +163,7 @@ impl Ui {
             fades: HashMap::new(),
             dt: 0.0,
             animate: true,
+            glide: crate::theme::animations_wanted(),
             again: false,
             cursor: Cursor::Arrow,
             tip_since: Instant::now(),

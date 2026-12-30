@@ -14,6 +14,11 @@
 - The small picture over the line of a video shows the exact moment you point at
 - A click on a video pauses it
 - Captions for a video that has none: press C. They are made on your PC from the sound, in 99 languages, while you watch
+- Edit web pages, Markdown, and CSV tables too: press E, and you write at the place you were reading. Esc brings the finished page back
+- A click outside closes the window. Not in full screen, when it stays on top, or when something is not saved. A setting turns it off
+- Hold Space or the mouse on a video, and it plays twice as fast until you let go
+- Ctrl and the wheel zoom into a video where the mouse is
+- Text can be as large as 48
 - MIDI files play, with the instruments of Windows
 - Many more kinds of files: old Word and PowerPoint, web pages, Kindle and FB2 books, Outlook mail, contacts, calendars, databases, Parquet tables, DXF drawings, programs, shortcuts, and more
 
@@ -27,6 +32,8 @@
 
 ### Fixed
 
+- Zooming out stops at the whole picture, and holds at its real size
+- Your files keep the icons of Windows
 - A thin line at the edges of the window
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go

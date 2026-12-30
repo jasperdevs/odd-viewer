@@ -38,6 +38,8 @@ pub struct VideoView {
     asked: Option<(f64, bool)>,
     /// The button went down on the video, and the mouse has not moved since.
     clicked: bool,
+    /// Twice as fast while it is held: the speed before, and if it was paused.
+    fast: Option<(f64, bool)>,
     moved: Instant,
     /// Captions in the making, and how far they are.
     captions: Option<(crate::captions::Job, f64)>,
@@ -94,6 +96,7 @@ impl VideoView {
             looked: false,
             asked: None,
             clicked: false,
+            fast: None,
             moved: Instant::now(),
             guess: None,
         }
@@ -132,6 +135,31 @@ impl VideoView {
 
     fn tell(&mut self, words: String) {
         self.shown = Some((words, Instant::now()));
+    }
+
+    pub fn is_fast(&self) -> bool {
+        self.fast.is_some()
+    }
+
+    /// The button is down on the video, and the mouse has not moved since.
+    pub fn is_held(&self) -> bool {
+        self.clicked && self.kind == Kind::Video
+    }
+
+    /// Twice as fast, and back to how it was.
+    pub fn set_fast(&mut self, on: bool) {
+        if on {
+            self.fast = Some((self.now.speed, self.now.paused));
+            // Letting go is no click any more, and moves nothing.
+            (self.clicked, self.grab) = (false, None);
+            self.player.set_number("speed", self.now.speed.max(2.0));
+            self.player.set("pause", false);
+        } else if let Some((speed, paused)) = self.fast.take() {
+            self.player.set_number("speed", speed);
+            if paused {
+                self.player.set("pause", true);
+            }
+        }
     }
 
     pub fn is_zoomed(&self) -> bool {
@@ -410,6 +438,9 @@ impl View for VideoView {
             st.pen.p.text(st.pen.g, &under, TEXT, rect(a.x + 16.0, y + 30.0, a.w - 32.0, 20.0), Align::Center, quiet);
         }
         // Volume, speed, and such, for a moment.
+        if self.fast.is_some() {
+            self.tell(speed(self.now.speed.max(2.0)));
+        }
         if let Some((words, since)) = self.shown.clone() {
             if since.elapsed().as_millis() < 900 {
                 let w = st.pen.g.width(&words, STRONG) + 32.0;
@@ -558,9 +589,14 @@ impl View for VideoView {
         self.grab = None;
     }
 
-    fn wheel(&mut self, _x: f32, _y: f32, _dx: f32, dy: f32, m: Mods, _s: &Settings) -> Option<Cmd> {
+    fn wheel(&mut self, x: f32, y: f32, _dx: f32, dy: f32, m: Mods, _s: &Settings) -> Option<Cmd> {
         if m.ctrl {
-            self.zoom = (self.zoom + dy as f64 * 0.2).clamp(0.0, 4.0);
+            let before = 2f64.powf(-self.zoom);
+            self.zoom = (self.zoom + dy as f64 * 0.3).clamp(0.0, 4.0);
+            // What is under the mouse stays there.
+            let by = 2f64.powf(-self.zoom) - before;
+            self.pan.0 += ((x / self.room.0.max(1.0)) as f64 - 0.5) * by;
+            self.pan.1 += ((y / self.room.1.max(1.0)) as f64 - 0.5) * by;
             self.apply_zoom();
             return None;
         }
@@ -654,7 +690,7 @@ impl View for VideoView {
                 let on = !self.now.repeat;
                 self.player.set_text("loop-file", if on { "inf" } else { "no" });
                 s.set("repeat", if on { "yes" } else { "no" });
-                self.tell(if on { "Repeats".into() } else { "Plays once".into() });
+                self.tell(if on { "Loops".into() } else { "Plays once".into() });
             }
             Cmd::Turn(n) => {
                 self.turn = (self.turn + n).rem_euclid(4);
@@ -697,7 +733,7 @@ impl View for VideoView {
     }
 
     fn menu(&self) -> Vec<Item> {
-        let mut m = vec![Item { on: self.now.repeat, ..item(icons::REPEAT, "Repeat", "", Cmd::Repeat) }];
+        let mut m = vec![Item { on: self.now.repeat, ..item(icons::REPEAT, "Loop", "", Cmd::Repeat) }];
         if self.kind == Kind::Video {
             m.push(item(icons::FRAME, "Save this picture...", "Ctrl+S", Cmd::SaveFrame));
             m.push(item(icons::ROTATE, "Turn right", "R", Cmd::Turn(1)));

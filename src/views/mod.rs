@@ -54,12 +54,20 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
         (As::Text, _) | (_, Kind::Text) => text(),
         (_, Kind::Document) => match crate::doc::read(path) {
             Err(_) if crate::more::better_as_text(path) => text(),
-            made => ready(document::DocumentView::new(made?)),
+            made => {
+                let mut v = document::DocumentView::new(made?);
+                v.writes = files::can_write(path);
+                ready(v)
+            }
         },
         (_, Kind::Pdf) => ready(pdf::PdfView::new(path, None)?),
         (_, Kind::Font) => ready(font::FontView::new(read(path)?)?),
         (_, Kind::Model) => ready(model::ModelView::new(crate::model::read(path)?)),
-        (_, Kind::Table) => ready(grid::GridView::new(crate::table::read(path)?)),
+        (_, Kind::Table) => {
+            let mut v = grid::GridView::new(crate::table::read(path)?);
+            v.writes = files::can_write(path);
+            ready(v)
+        }
         (_, Kind::Folder) => ready(list::ListView::folder(path)?),
         (_, Kind::Archive) if matches!(files::ends_with(path).as_str(), "cbz" | "cbr" | "cb7" | "cbt") => {
             let pages = crate::archive::pages(path)?;

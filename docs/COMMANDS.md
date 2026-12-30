@@ -108,6 +108,7 @@ Names and what they can be:
   glass         yes, no
   photo-bar     yes, no
   bar           rests, always
+  click-away    yes, no
   one-window    yes, no
   around        yes, no
   ask-delete    yes, no
@@ -125,7 +126,7 @@ Names and what they can be:
   volume        0 to 100
   wrap          yes, no
   numbers       yes, no
-  text-size     12, 14, 16, 18, 20, 24
+  text-size     10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48
 
 Options:
   --json       one JSON object on each line

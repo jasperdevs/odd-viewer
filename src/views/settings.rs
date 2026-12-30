@@ -103,6 +103,14 @@ const ROWS: &[Row] = &[
         "A file you open takes the place of the one before.",
         Switch("one-window"),
     ),
+    row(
+        0,
+        "Startup",
+        icons::CLOSE,
+        "Close when you click away",
+        "A click outside closes the window. Not in full screen, or when it stays on top.",
+        Switch("click-away"),
+    ),
     row(0, "Startup", icons::CODE, "Use in the terminal", "Type oddviewer in any new terminal.", State(Does::Terminal)),
     row(
         0,
@@ -117,7 +125,7 @@ const ROWS: &[Row] = &[
         "Appearance",
         icons::FLIP,
         "Animations",
-        "Things fade and move softly. Without it, all is there at once.",
+        "Buttons and menus fade in and out. Without it, all is there at once.",
         Switch("animations"),
     ),
     row(
@@ -237,7 +245,7 @@ const ROWS: &[Row] = &[
         "Long videos start where you left them.",
         Switch("remember"),
     ),
-    row(2, "Playing", icons::REPEAT, "Repeat", "Start again at the end.", Switch("repeat")),
+    row(2, "Playing", icons::REPEAT, "Loop", "Start again at the end.", Switch("repeat")),
     row(2, "Playing", icons::CAPTIONS, "Subtitles", "Show them when a video has some.", Switch("subtitles")),
     row(
         2,
@@ -261,7 +269,19 @@ const ROWS: &[Row] = &[
         icons::FONT,
         "Text size",
         "Also for documents and tables.",
-        Choice("text-size", &[("12", "12"), ("14", "14"), ("16", "16"), ("18", "18"), ("20", "20"), ("24", "24")]),
+        Choice(
+            "text-size",
+            &[
+                ("12", "12"),
+                ("14", "14"),
+                ("16", "16"),
+                ("18", "18"),
+                ("20", "20"),
+                ("24", "24"),
+                ("28", "28"),
+                ("32", "32"),
+            ],
+        ),
     ),
     row(3, "Text", icons::WRAP, "Wrap long lines", "Nothing goes past the edge of the window.", Switch("wrap")),
     row(3, "Text", icons::TABLE, "Line numbers", "At the left of text and code.", Switch("numbers")),
@@ -282,6 +302,7 @@ const ROWS: &[Row] = &[
     key("Pictures", "Mirror", "M"),
     key("Pictures", "Start the slides", "S, F5"),
     key("Videos and sounds", "Play and pause", "Space, K"),
+    key("Videos and sounds", "Twice as fast", "Hold Space, or the mouse"),
     key("Videos and sounds", "Skip 5 seconds", "Right, Left"),
     key("Videos and sounds", "Skip 10 seconds", "L, J"),
     key("Videos and sounds", "One picture on, one back", "Dot, comma"),
@@ -1047,7 +1068,7 @@ impl Side {
         }
         // The page
         let area = rect(side, TITLE_BAR, whole.w - side, whole.h - TITLE_BAR);
-        let by = if pen.ui.animate { self.rest * (1.0 - (-pen.ui.dt * 24.0).exp()) } else { self.rest };
+        let by = if pen.ui.glide { self.rest * (1.0 - (-pen.ui.dt * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         self.at = (self.at + by).max(0.0);

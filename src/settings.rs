@@ -11,6 +11,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("glass", "no", &["yes", "no"]),
     ("photo-bar", "no", &["yes", "no"]),
     ("bar", "rests", &["rests", "always"]),
+    ("click-away", "yes", &["yes", "no"]),
     ("one-window", "no", &["yes", "no"]),
     ("around", "yes", &["yes", "no"]),
     ("ask-delete", "no", &["yes", "no"]),
@@ -28,7 +29,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("volume", "100", &[]),
     ("wrap", "yes", &["yes", "no"]),
     ("numbers", "yes", &["yes", "no"]),
-    ("text-size", "14", &["12", "14", "16", "18", "20", "24"]),
+    ("text-size", "14", &["10", "12", "14", "16", "18", "20", "24", "28", "32", "40", "48"]),
     ("welcomed", "no", &["yes", "no"]),
     ("window", "", &[]),
 ];

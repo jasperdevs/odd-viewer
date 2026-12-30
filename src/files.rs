@@ -185,6 +185,16 @@ pub fn kind_by_content(head: &[u8]) -> Kind {
     if looks_like_text(head) { Kind::Text } else { Kind::Other }
 }
 
+/// A page or a table that is made from text, which can be changed. In some the text is only for programs.
+pub fn can_write(path: &Path) -> bool {
+    use std::io::Read;
+    if matches!(ends_with(path).as_str(), "pdf" | "rtf" | "ps" | "eps" | "ai") {
+        return false;
+    }
+    let mut head = vec![];
+    std::fs::File::open(path).and_then(|f| f.take(4096).read_to_end(&mut head)).is_ok() && looks_like_text(&head)
+}
+
 pub fn looks_like_text(head: &[u8]) -> bool {
     if head.starts_with(b"\xff\xfe") || head.starts_with(b"\xfe\xff") || head.starts_with(b"\xef\xbb\xbf") {
         return true;

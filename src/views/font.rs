@@ -209,7 +209,7 @@ impl View for FontView {
         let t = st.pen.t;
         let w = (a.w - 64.0).min(1000.0);
         let x = (a.x + (a.w - w) / 2.0).round();
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         self.at = (self.at + by).max(0.0);

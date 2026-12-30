@@ -58,6 +58,8 @@ pub struct DocumentView {
     found: Vec<(usize, usize)>,
     at: usize,
     look: Option<usize>,
+    /// The file is text, so it can be changed.
+    pub writes: bool,
 }
 
 // Made on another thread before it has anything of the window in it.
@@ -130,6 +132,7 @@ impl DocumentView {
             found: vec![],
             at: 0,
             look: None,
+            writes: false,
         }
     }
 
@@ -494,7 +497,7 @@ impl View for DocumentView {
             }
             self.to = self.spot(x, y);
         }
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         self.scroll(st, by);
@@ -623,8 +626,11 @@ impl View for DocumentView {
             tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
             tool(icons::RIGHT, "Next (Right)", Cmd::Step(1)),
             Tool::Line,
-            tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
         ];
+        if self.writes {
+            tools.push(tool(icons::EDIT, "Edit (E)", Cmd::Edit));
+        }
+        tools.push(tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find));
         let heads: Vec<(usize, u8)> = self
             .blocks
             .iter()
@@ -713,6 +719,27 @@ impl View for DocumentView {
         Some((self.top as f64, self.off as f64))
     }
 
+    fn here(&self) -> Option<Here> {
+        let picked = self.picked().filter(|(a, b)| a.0 == b.0);
+        let i = picked.map_or(self.top, |p| p.0.0);
+        let words = match picked {
+            Some((a, b)) => String::from_utf16_lossy(&self.words[i].encode_utf16().collect::<Vec<_>>()[a.1..b.1]),
+            // The first ones that are there. A picture has none.
+            None => self.words[i..].iter().find(|w| !w.trim().is_empty()).cloned().unwrap_or_default(),
+        };
+        let all: usize = self.words.iter().map(|w| w.len()).sum();
+        let before: usize = self.words[..i].iter().map(|w| w.len()).sum();
+        Some(Here { words, part: before as f64 / all.max(1) as f64, picked: picked.is_some() })
+    }
+
+    fn go_here(&mut self, h: &Here) {
+        let all = self.words.join("\n");
+        let Some(p) = h.find(&all) else { return };
+        let mut end = 0;
+        self.top = self.words.iter().position(|w| (end += w.len() + 1, end > p.start).1).unwrap_or(0);
+        self.off = 0.0;
+    }
+
     fn go_to_spot(&mut self, spot: (f64, f64)) {
         (self.top, self.off) = ((spot.0 as usize).min(self.blocks.len().saturating_sub(1)), spot.1 as f32);
     }
@@ -771,7 +798,13 @@ impl View for DocumentView {
     }
 
     fn menu(&self) -> Vec<Item> {
-        vec![item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find), item(icons::CODE, "Show it as text", "", Cmd::AsText)]
+        let mut m = vec![];
+        if self.writes {
+            m.push(item(icons::EDIT, "Edit", "E", Cmd::Edit));
+        }
+        m.push(item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find));
+        m.push(item(icons::CODE, "Show it as text", "", Cmd::AsText));
+        m
     }
 
     fn facts(&self) -> Vec<(String, String)> {

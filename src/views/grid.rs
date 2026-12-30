@@ -33,6 +33,8 @@ pub struct GridView {
     at: usize,
     search: Arc<AtomicU64>,
     look: bool,
+    /// The file is text, so it can be changed.
+    pub writes: bool,
 }
 
 const PAD: f32 = 10.0;
@@ -61,6 +63,7 @@ impl GridView {
             at: 0,
             search: Default::default(),
             look: false,
+            writes: false,
         }
     }
 
@@ -189,7 +192,7 @@ impl View for GridView {
         if std::mem::take(&mut self.look) {
             self.bring_in();
         }
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt as f64 * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.03 { self.rest } else { by };
         self.rest -= by;
         let want = self.top + by;
@@ -303,8 +306,11 @@ impl View for GridView {
             tool(icons::LEFT, "Previous (Page up)", Cmd::Step(-1)),
             tool(icons::RIGHT, "Next (Page down)", Cmd::Step(1)),
             Tool::Line,
-            tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
         ];
+        if self.writes {
+            tools.push(tool(icons::EDIT, "Edit (E)", Cmd::Edit));
+        }
+        tools.push(tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find));
         if self.sheets.len() > 1 {
             let items = self
                 .sheets
@@ -453,6 +459,9 @@ impl View for GridView {
     fn menu(&self) -> Vec<Item> {
         let mut m = vec![item(icons::SEARCH, "Find...", "Ctrl+F", Cmd::Find)];
         if matches!(self.sheet(), Sheet::Rows { .. }) {
+            if self.writes {
+                m.insert(0, item(icons::EDIT, "Edit", "E", Cmd::Edit));
+            }
             m.push(item(icons::CODE, "Show it as text", "", Cmd::AsText));
         }
         m

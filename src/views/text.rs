@@ -832,10 +832,9 @@ impl TextView {
 
 /// One step larger or smaller.
 pub fn other_size(s: &Settings, larger: bool) -> String {
-    let all = [12, 14, 16, 18, 20, 24];
-    let i =
-        all.iter().position(|a| *a == s.number("text-size") as i32).unwrap_or(1) as i32 + if larger { 1 } else { -1 };
-    all[i.clamp(0, 5) as usize].to_string()
+    let (all, now) = ([10, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48], s.number("text-size") as i32);
+    let next = if larger { all.iter().find(|a| **a > now) } else { all.iter().rfind(|a| **a < now) };
+    next.unwrap_or(&now).to_string()
 }
 
 /// Everywhere the words are, large and small letters alike.
@@ -914,7 +913,7 @@ impl View for TextView {
         if std::mem::take(&mut self.follow) && !self.selecting {
             self.keep_seen(st);
         }
-        let by = if st.pen.ui.animate { self.rest * (1.0 - (-st.pen.ui.dt * 24.0).exp()) } else { self.rest };
+        let by = if st.pen.ui.glide { self.rest * (1.0 - (-st.pen.ui.dt * 38.0).exp()) } else { self.rest };
         let by = if self.rest.abs() < 0.5 { self.rest } else { by };
         self.rest -= by;
         self.scroll(st, by);
@@ -1115,6 +1114,28 @@ impl View for TextView {
 
     fn go_to_spot(&mut self, spot: (f64, f64)) {
         (self.top, self.off) = ((spot.0 as usize).min(self.lines.len() - 1), spot.1 as f32);
+    }
+
+    fn here(&self) -> Option<Here> {
+        let at = |s: Spot| self.lines.range(s.0).start + s.1;
+        let (from, to) = self.picked().map_or((at((self.top, 0)), None), |p| (p.start, Some(p.end)));
+        let end = to.unwrap_or(from + 600).min(self.lines.text.len());
+        let words = String::from_utf8_lossy(&self.lines.text[from..end]).into_owned();
+        Some(Here { words, part: from as f64 / self.lines.text.len().max(1) as f64, picked: to.is_some() })
+    }
+
+    fn go_here(&mut self, h: &Here) {
+        let r = h.find(&String::from_utf8_lossy(&self.lines.text)).unwrap_or_else(|| {
+            let at = (h.part * self.lines.text.len() as f64) as usize;
+            at..at
+        });
+        self.to = self.spot_of(r.end);
+        self.from = self.spot_of(r.start);
+        if !h.picked {
+            self.to = self.from;
+        }
+        self.top = self.from.0.saturating_sub(if h.picked { 5 } else { 0 });
+        self.off = 0.0;
     }
 
     fn edits(&self) -> bool {

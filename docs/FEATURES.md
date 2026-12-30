@@ -36,8 +36,9 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | | In the terminal |
 |---|---|---|
 | One window | A file you open takes the place of the one before. | `one-window` |
+| Close when you click away | A click outside closes the window. Not in full screen, or when it stays on top. | `click-away` |
 | Look | Light, dark, or the same as Windows. | `theme` |
-| Animations | Things fade and move softly. Without it, all is there at once. | `animations` |
+| Animations | Buttons and menus fade in and out. Without it, all is there at once. | `animations` |
 | Bar with the tools | Over videos, and over photos if they have one. | `bar` |
 | Bar under photos | Without it, a right-click has everything. | `photo-bar` |
 | Window fits the picture | It takes the shape of each picture and video. | `window-fits` |
@@ -51,7 +52,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | Checkers | Show where a picture is see-through. | `checkers` |
 | Time for each picture | Press S or F5 to start. | `slide-seconds` |
 | Go on where you stopped | Long videos start where you left them. | `remember` |
-| Repeat | Start again at the end. | `repeat` |
+| Loop | Start again at the end. | `repeat` |
 | Subtitles | Show them when a video has some. | `subtitles` |
 | Left and right keys | What they do in a video. | `video-arrows` |
 | Use the graphics card | Turn this off if videos look broken. | `hardware` |
@@ -92,6 +93,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | |
 |---|---|
 | Play and pause | Space, K |
+| Twice as fast | Hold Space, or the mouse |
 | Skip 5 seconds | Right, Left |
 | Skip 10 seconds | L, J |
 | One picture on, one back | Dot, comma |
