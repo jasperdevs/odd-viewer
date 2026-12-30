@@ -10,7 +10,7 @@ It looks into a file before it believes the name. A file it does not know is sho
 |---|---|
 | picture | jpg jpeg jpe jfif jif png apng gif webp bmp dib ico cur tif tiff tga dds pnm pbm pgm ppm pam qoi exr hdr ff farbfeld svg svgz jxl avif avifs heic heif hif jp2 j2k jpf jpx jpm j2c jpc psd psb jxr wdp hdp kra ora pcx sgi rgb bw xbm xpm xwd dpx cin jls pgx ras sun wbmp fits fit cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf mrw mef mos iiq 3fr fff rwl kdc dcr gpr raw |
 | video | mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg m2v mpe m1v ts m2ts mts mt2s vob ogv ogm 3gp 3g2 rm rmvb divx xvid mxf dv y4m ivf nut wtv amv m4s h264 h265 264 265 hevc obu bik mjpeg mjpg |
-| sound | mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta spx tak dsf dff ra mod xm it s3m w64 thd |
+| sound | mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta spx tak dsf dff ra mod xm it s3m w64 thd mid midi kar rmi |
 | pdf | pdf |
 | document | md markdown mdown mkd mdx docx docm dotx odt epub pptx pptm ppsx odp rtf ipynb eml |
 | table | csv tsv xlsx xlsm xlsb xls ods |

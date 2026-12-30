@@ -7,6 +7,7 @@ mod doc;
 mod files;
 mod gfx;
 mod highlight;
+mod midi;
 mod model;
 mod mpv;
 mod pdf;

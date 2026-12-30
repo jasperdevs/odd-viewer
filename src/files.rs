@@ -34,7 +34,7 @@ const PICTURES: &str = "jpg jpeg jpe jfif jif png apng gif webp bmp dib ico cur 
 const VIDEOS: &str = "mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg m2v mpe m1v ts m2ts mts mt2s vob ogv ogm 3gp 3g2 rm rmvb divx xvid \
     mxf dv y4m ivf nut wtv amv m4s h264 h265 264 265 hevc obu bik mjpeg mjpg";
 const AUDIOS: &str = "mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta \
-    spx tak dsf dff ra mod xm it s3m w64 thd";
+    spx tak dsf dff ra mod xm it s3m w64 thd mid midi kar rmi";
 const DOCUMENTS: &str = "md markdown mdown mkd mdx docx docm dotx odt epub pptx pptm ppsx odp rtf ipynb eml";
 const TABLES: &str = "csv tsv xlsx xlsm xlsb xls ods";
 const ARCHIVES: &str = "zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst tzst lz lzma cab iso cbz cbr cb7 cbt jar apk xpi nupkg whl vsix \
@@ -127,7 +127,12 @@ pub fn kind_by_content(head: &[u8]) -> Kind {
     {
         return Kind::Video;
     }
-    if has(0, b"ID3") || has(0, b"fLaC") || has(0, b"OggS") || (has(0, b"RIFF") && has(8, b"WAVE")) {
+    if has(0, b"ID3")
+        || has(0, b"fLaC")
+        || has(0, b"OggS")
+        || (has(0, b"RIFF") && has(8, b"WAVE"))
+        || crate::midi::starts_like_one(head)
+    {
         return Kind::Audio;
     }
     if head[..head.len().min(1024)].windows(5).any(|w| w == b"%PDF-") {

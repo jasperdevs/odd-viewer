@@ -8,7 +8,7 @@ One program, one window, no web page inside. `src/main.rs` starts the window and
 | `gfx.rs` | The graphics card: one device for all windows |
 | `ui.rs`, `theme.rs` | Buttons, fields, and colors. Drawn anew each time, only when something changed |
 | `view.rs`, `views/` | One file for each kind of thing that can be shown |
-| `picture/`, `doc/`, `pdf.rs`, `table.rs`, `archive.rs`, `model.rs`, `mpv.rs` | Read files, and know nothing of the window |
+| `picture/`, `doc/`, `pdf.rs`, `table.rs`, `archive.rs`, `model.rs`, `midi.rs`, `mpv.rs` | Read files, and know nothing of the window |
 | `files.rs` | Which kind a file is, what lies beside it, and what Windows does with it |
 | `settings.rs`, `register.rs`, `update.rs` | What the person chose, what Windows is told, and new versions |
 | `testing.rs` | Plays a script on the window, for tests and pictures |

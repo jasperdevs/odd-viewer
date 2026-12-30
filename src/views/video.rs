@@ -41,7 +41,7 @@ pub struct VideoView {
 const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
 
 impl VideoView {
-    pub fn new(player: Rc<Player>, path: &Path, kind: Kind, s: &Settings) -> VideoView {
+    pub fn new(player: Rc<Player>, path: &Path, sound: Option<&Path>, kind: Kind, s: &Settings) -> VideoView {
         let start = if s.yes("remember") { s.place_of(path) } else { 0.0 };
         player.set_text("vid", "auto");
         player.set_text("sid", if s.yes("subtitles") { "auto" } else { "no" });
@@ -55,7 +55,7 @@ impl VideoView {
         let (top, bottom) = if kind == Kind::Audio { (0.1, 0.34) } else { (0.0, 0.0) };
         player.set_number("video-margin-ratio-top", top);
         player.set_number("video-margin-ratio-bottom", bottom);
-        let number = player.open(path, start);
+        let number = player.open(sound.unwrap_or(path), start);
         VideoView {
             now: player.now(),
             player,

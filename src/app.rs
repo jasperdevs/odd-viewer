@@ -976,10 +976,26 @@ impl App {
                 let why = decode::why(&e);
                 return post(move |a| a.trouble(turn, "This file can't be opened", &why));
             }
-            crate::mpv::lib();
+            // A MIDI file has only notes. Its sound is made first, and plays in its place.
+            let sound = if kind == Kind::Audio && crate::midi::is_midi(&path) {
+                match rayon::join(crate::mpv::lib, || crate::midi::to_wav(&path)).1 {
+                    Ok(p) => Some(p),
+                    Err(why) => {
+                        return post(move |a| {
+                            if a.turn == turn {
+                                a.kind = kind;
+                                a.trouble(turn, "This file can't be opened", &why);
+                            }
+                        });
+                    }
+                }
+            } else {
+                crate::mpv::lib();
+                None
+            };
             return post(move |a| {
                 if a.turn == turn {
-                    a.play(&path, kind);
+                    a.play(&path, sound.as_deref(), kind);
                 }
             });
         }
@@ -1034,7 +1050,8 @@ impl App {
         std::thread::spawn(move || Self::load(p, kind, turn, how));
     }
 
-    fn play(&mut self, path: &Path, kind: Kind) {
+    /// `sound` is what is played in place of the file, when the player can't read the file itself.
+    fn play(&mut self, path: &Path, sound: Option<&Path>, kind: Kind) {
         if self.player.is_none() {
             let (w, h) = self.video_room();
             let hwnd = self.hwnd.0 as isize;
@@ -1067,7 +1084,7 @@ impl App {
         if kind == Kind::Video && known.is_none() {
             ask_video_size(path);
         }
-        let mut v = VideoView::new(p, path, kind, &self.s);
+        let mut v = VideoView::new(p, path, sound, kind, &self.s);
         v.guess = known.map(|k| k.1);
         self.show(Box::new(v));
     }
