@@ -76,6 +76,9 @@ pub fn called_by_setup() -> bool {
     if is {
         VelopackApp::build()
             .set_auto_apply_on_startup(false)
+            .on_after_install_fast_callback(|_| {
+                crate::register::add();
+            })
             .on_after_update_fast_callback(|_| {
                 if crate::register::is_there() {
                     crate::register::add();

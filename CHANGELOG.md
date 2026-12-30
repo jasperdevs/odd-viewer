@@ -5,6 +5,7 @@
 ### Fixed
 
 - A file in an archive without a date no longer says 1969
+- Setup makes OddViewer one of the apps Windows offers for your files
 
 ## 0.1.0
 

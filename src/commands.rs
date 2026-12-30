@@ -20,6 +20,14 @@ pub fn run() -> Option<i32> {
         crate::register::remove();
         return None;
     }
+    // Makes it one of the apps to choose from, and opens the page of Windows where that is done.
+    if first.as_deref() == Some("--default".as_ref()) {
+        if !crate::register::add() {
+            return Some(1);
+        }
+        crate::register::choose();
+        return None;
+    }
     if settings || first.as_deref() == Some("--".as_ref()) {
         first = args.next();
     }
