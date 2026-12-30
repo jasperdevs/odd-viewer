@@ -143,14 +143,17 @@ pub fn flat(d: &[u8]) -> Option<Vec<u8>> {
     let plain = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     z.start_file("mimetype", plain).ok()?;
     z.write_all(b"application/vnd.oasis.opendocument.spreadsheet").ok()?;
+    z.start_file("META-INF/manifest.xml", plain).ok()?;
+    z.write_all(b"<manifest/>").ok()?;
     z.start_file("content.xml", plain).ok()?;
     z.write_all(d).ok()?;
     Some(z.finish().ok()?.into_inner())
 }
 
-/// A page without words, made by a script when it is opened in a browser. It is shown as the text it is.
+/// A page without words, made by a script when it is opened in a browser, or a drawing without a preview.
+/// It is shown as the text it is.
 pub fn better_as_text(path: &Path) -> bool {
-    in_list("html htm xhtml shtml xht", &ends_with(path))
+    in_list("html htm xhtml shtml xht dxf eps epsf epsi ps", &ends_with(path))
 }
 
 // ------------------------------------------------------------ blocks

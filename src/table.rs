@@ -234,6 +234,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_sheet_in_one_piece() {
+        let t = r#"<office:document xmlns:office="o" xmlns:table="t" xmlns:text="x"><office:body><office:spreadsheet>
+            <table:table table:name="One"><table:table-row><table:table-cell office:value-type="string"><text:p>Road</text:p></table:table-cell>
+            <table:table-cell office:value-type="float" office:value="12.5"/></table:table-row></table:table>
+            </office:spreadsheet></office:body></office:document>"#;
+        let path = std::env::temp_dir().join("oddviewer-test.fods");
+        std::fs::write(&path, t).unwrap();
+        let s = read(&path);
+        let _ = std::fs::remove_file(&path);
+        let s = s.unwrap();
+        assert_eq!((s[0].0.as_str(), s[0].1.row(0)), ("One", vec!["Road".to_string(), "12.5".into()]));
+    }
+
+    #[test]
     fn commas() {
         let s = Sheet::from_text(b"a;b\n\"x\"\"y\n;\";2\r\n3;4".to_vec(), false);
         assert_eq!((s.height(), s.width()), (3, 2));
