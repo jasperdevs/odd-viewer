@@ -47,17 +47,30 @@ pub fn dress(hwnd: HWND, dark: bool, glass: bool) -> bool {
     }
 }
 
-/// Windows lets a window grow and fade when it comes, goes, or fills the screen. Without that it is there at once.
-/// Over all other windows, or among them.
+/// It lies over all other windows.
+pub fn on_top(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+}
+
+fn fills_screen(hwnd: HWND) -> bool {
+    unsafe {
+        let frame = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
+        IsZoomed(hwnd).as_bool() || !frame
+    }
+}
+
+/// Over all others, but only while there is room beside it. Over the whole screen nobody would get to anything else.
 pub fn stay_on_top(hwnd: HWND, on: bool) {
     unsafe {
-        if (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0) != on {
+        let on = on && !fills_screen(hwnd);
+        if on_top(hwnd) != on && !IsIconic(hwnd).as_bool() {
             let to = if on { HWND_TOPMOST } else { HWND_NOTOPMOST };
             let _ = SetWindowPos(hwnd, Some(to), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
     }
 }
 
+/// Windows lets a window grow and fade when it comes, goes, or fills the screen. Without that it is there at once.
 pub fn moves_softly(hwnd: HWND, yes: bool) {
     let off = BOOL::from(!yes);
     unsafe {

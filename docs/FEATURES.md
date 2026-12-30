@@ -37,7 +37,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 |---|---|---|
 | One window | A file you open takes the place of the one before. | `one-window` |
 | Close when you click away | A click outside closes the window. Not in full screen, or when something is not saved. | `click-away` |
-| Stay on top | The window lies over all others. | `on-top` |
+| Stay on top | The window lies over all others, but not when it fills the screen. | `on-top` |
 | Look | Light, dark, or the same as Windows. | `theme` |
 | Animations | Buttons and menus fade in and out. Without it, all is there at once. | `animations` |
 | Bar with the tools | Over videos, and over photos if they have one. | `bar` |

@@ -35,6 +35,8 @@ const ENGINE: &str = "whisper-b5907";
 /// Made from the same source as the engine. Another version does not fit to it.
 const CARD: &str = "graphics-b12359";
 const MODEL: &str = "ggml-small-q5_1.bin";
+/// Much better at singing, but only a good graphics card is fast enough for it.
+const BIG: &str = "ggml-large-v3-turbo-q5_0.bin";
 const SPEECH: &str = "ggml-silero-v6.2.0.bin";
 
 /// The engine, what it knows about 99 languages, and a small one that finds where somebody speaks. All are MIT.
@@ -66,6 +68,13 @@ pub const PARTS: [Part; 4] = [
         sha256: "e8d18c6e4210cca87e7307c2ea78363ac8d158e4e1397358ec96ab70b53a0d5e",
     },
 ];
+
+const BIG_PART: Part = Part {
+    name: BIG,
+    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+    size: 574_041_195,
+    sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+};
 
 fn folder() -> PathBuf {
     #[cfg(test)]
@@ -100,9 +109,33 @@ pub fn missing() -> Vec<&'static Part> {
     PARTS.iter().filter(|p| !is_there(&dir, p) && (inside(p).0 != CARD || has_card())).collect()
 }
 
-/// Fetches what is missing. `tell` hears how many bytes are there of how many, and says whether to go on.
-pub fn get(tell: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
-    get_all(&folder(), &missing(), tell)
+/// Whether the large model makes sense here, and is not there yet.
+fn wants_big() -> bool {
+    has_card() && memory() >= 4_000_000_000 && !is_there(&folder(), &BIG_PART)
+}
+
+/// How many bytes it takes, with the large model where that fits.
+pub fn size() -> u64 {
+    missing().iter().map(|p| p.size).sum::<u64>() + if wants_big() { BIG_PART.size } else { 0 }
+}
+
+/// Fetches what is missing and gets the graphics card ready. `tell` hears how many bytes are there of how many, and
+/// says whether to go on.
+pub fn get(mut tell: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
+    let (dir, all) = (folder(), size());
+    let parts = missing();
+    let first: u64 = parts.iter().map(|p| p.size).sum();
+    get_all(&dir, &parts, |n, _| tell(n, all))?;
+    prepare();
+    // Without it all works too, only not as well. So it is no reason to say that something went wrong.
+    if wants_big()
+        && cards_state(&dir) == Some(true)
+        && get_all(&dir, &[&BIG_PART], |n, _| tell(first + n, all)).is_ok()
+    {
+        let _ = std::fs::remove_file(dir.join(CARD).join("tried.txt"));
+        prepare();
+    }
+    Ok(())
 }
 
 fn get_all(dir: &Path, parts: &[&Part], mut tell: impl FnMut(u64, u64) -> bool) -> Result<(), String> {
@@ -227,7 +260,7 @@ fn name(file: &Path, wish: &Wish) -> Option<String> {
     let m = std::fs::metadata(file).ok()?;
     let time = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
     let path = std::path::absolute(file).ok()?.to_string_lossy().to_lowercase();
-    let song = if wish.song { "|song" } else { "" };
+    let song = if wish.song { "|song 2" } else { "" };
     let all = format!("{path}|{}|{time}|{}{song}", m.len(), wish.track.unwrap_or(0));
     Some(format!("{:x}", Sha256::digest(all))[..24].to_string())
 }
@@ -340,13 +373,15 @@ const NO_SOUND: &str = "There is no sound in it that can be played.";
 
 /// Not in the way of the video, and without a black window.
 fn spawn(words: &[OsString]) -> std::io::Result<Child> {
-    const BELOW_NORMAL: u32 = 0x4000;
+    // With the card it needs so little of the processor that it is in nobody's way.
+    let light = words.last().is_some_and(|w| w == "card");
+    let priority = if light { 0x20 } else { 0x4000 };
     const NO_WINDOW: u32 = 0x0800_0000;
     second_program(words)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .creation_flags(BELOW_NORMAL | NO_WINDOW)
+        .creation_flags(priority | NO_WINDOW)
         .spawn()
 }
 
@@ -371,6 +406,16 @@ fn cards() -> Option<String> {
     all.sort();
     all.dedup();
     (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// How many bytes the largest graphics card has for itself.
+fn memory() -> u64 {
+    use windows::Win32::Graphics::Dxgi::*;
+    unsafe {
+        let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() else { return 0 };
+        let all = (0..).map_while(|i| f.EnumAdapters1(i).ok()).filter_map(|a| a.GetDesc1().ok());
+        all.map(|d| d.DedicatedVideoMemory as u64).max().unwrap_or(0)
+    }
 }
 
 /// Whether the graphics card is the better one here. None when that is not known, also after a new driver.
@@ -420,14 +465,19 @@ fn try_card(dir: &Path) -> Result<bool, String> {
             (wave(140.0) + wave(420.0) * 0.6 + wave(1260.0) * 0.3) * (0.5 + 0.5 * wave(3.0)) * 0.2
         })
         .collect();
-    let mut card = Whisper::new(dir, "en", true)?;
+    let mut card = Whisper::new(dir, "en", true, false)?;
     let (_, first) = card.languages(&sound)?;
     let (fast, again) = card.languages(&sound)?;
     card.warm(&sound);
-    let mut slow = Whisper::new(dir, "en", false)?;
+    let mut slow = Whisper::new(dir, "en", false, false)?;
     let (time, right) = slow.languages(&sound)?;
     let same = |a: &[f32]| a.iter().zip(&right).all(|(a, b)| (a - b).abs() < 0.1);
-    Ok(fast < time && same(&first) && same(&again))
+    let good = fast < time && same(&first) && same(&again);
+    if good && dir.join(BIG).exists() {
+        drop((card, slow));
+        Whisper::new(dir, "en", true, true)?.warm(&sound);
+    }
+    Ok(good)
 }
 
 #[cfg(not(test))]
@@ -559,22 +609,32 @@ fn work(words: &[OsString]) -> i32 {
 
 fn hear(words: &[OsString]) -> Result<(), String> {
     let [folder, file, from, track, language, sound, what, card] = words else { return Err("Wrong call.".into()) };
+    let song = what == "song";
     let (track, from) = (track.to_string_lossy(), from.to_string_lossy().parse::<f64>().unwrap_or(0.0));
-    let mut w = Whisper::new(Path::new(folder), &language.to_string_lossy(), card == "card")?;
-    if what == "song" {
-        // A voice over music is less clear, and a chorus says the same again and again.
-        w.vad.params.threshold = 0.25;
-        w.vad.params.speech_pad_ms = 200;
-        w.to.last = vec![String::new(); 5];
-        w.to.most = 44;
+    let (dir, card) = (PathBuf::from(folder), card == "card");
+    let mut w = Whisper::new(&dir, &language.to_string_lossy(), card, card && !song)?;
+    if song {
+        w.for_song(card);
+        if card && dir.join(BIG).exists() {
+            // It takes a moment to load, and there is enough to do until then.
+            w.large = Some(Large::Loads(std::thread::spawn(move || {
+                let mut w = Whisper::new(&dir, "en", true, true)?;
+                w.for_song(true);
+                Ok(Own(Box::new(w)))
+            })));
+        }
     }
     let mut heard = 0.0;
     let mut one = |from: f64, to: Option<f64>, quick: bool| -> Result<(), String> {
         let mut s = Sound::open(Path::new(file), Path::new(sound), &track, from, to)?;
         // A short piece first, so that the first line is there at once.
-        let mut long = if quick { 30.0 } else { LONG };
+        let mut long = if quick && !song { 30.0 } else { LONG };
         while let Some((at, piece)) = s.next(long) {
-            w.hear(&piece, from + at)?;
+            if song {
+                w.hear_song(&piece, from + at)?;
+            } else {
+                w.hear(&piece, from + at)?;
+            }
             heard += piece.len() as f64 / RATE;
             say(&format!("heard\t{heard:.1}"));
             long = LONG;
@@ -822,6 +882,25 @@ unsafe fn function<F: Copy>(m: HMODULE, name: &CStr) -> Result<F, String> {
     Ok(unsafe { std::mem::transmute_copy(&f) })
 }
 
+/// How many cores have nothing to do right now, but at least two.
+fn free_cores() -> usize {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::GetSystemTimes;
+    let times = || {
+        let mut t = [FILETIME::default(); 3];
+        let [idle, kernel, user] = &mut t;
+        let _ = unsafe { GetSystemTimes(Some(idle), Some(kernel), Some(user)) };
+        t.map(|t| (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64)
+    };
+    let a = times();
+    std::thread::sleep(Duration::from_millis(150));
+    let b = times();
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    // The time without work is a part of the first of the other two.
+    let all = (b[1] - a[1] + b[2] - a[2]).max(1) as f64;
+    (((b[0] - a[0]) as f64 / all * cores as f64).round() as usize).max(2)
+}
+
 type Ctx = *mut c_void;
 
 const WRONG: &str = "The speech could not be understood.";
@@ -857,8 +936,24 @@ struct Whisper {
     /// What `params` points to.
     language: CString,
     sure: bool,
+    /// It has the large model.
+    big: bool,
+    /// It has time for more than what is needed most.
+    card: bool,
+    /// The one that writes the words of a song, when this one has found that somebody sings.
+    large: Option<Large>,
     to: Box<Saying>,
 }
+
+enum Large {
+    Loads(std::thread::JoinHandle<Result<Own, String>>),
+    There(Box<Whisper>),
+}
+
+/// It goes from the thread that loads it to the one that uses it, and is never in two at once.
+struct Own(Box<Whisper>);
+
+unsafe impl Send for Own {}
 
 /// Finds where somebody speaks.
 struct Vad {
@@ -881,6 +976,15 @@ struct Saying {
     last: Vec<String>,
     /// How many letters a line may have.
     most: usize,
+    tokens: unsafe extern "C" fn(Ctx, c_int) -> c_int,
+    token_p: unsafe extern "C" fn(Ctx, c_int, c_int) -> f32,
+    song: bool,
+    /// It was made to write words even where it hears none, so only good ones count.
+    strict: bool,
+    /// It only counts.
+    quiet: bool,
+    /// From when to when the lines of a song are.
+    found: Vec<(f64, f64)>,
 }
 
 unsafe extern "C" fn silent(_: c_int, _: *const c_char, _: *mut c_void) {}
@@ -891,6 +995,17 @@ unsafe extern "C" fn new_lines(ctx: Ctx, _: *mut c_void, new: c_int, s: *mut c_v
     for i in (n - new).max(0)..n {
         let (t0, t1, text) = unsafe { ((s.t0)(ctx, i), (s.t1)(ctx, i), CStr::from_ptr((s.text)(ctx, i))) };
         let text = clean(&text.to_string_lossy());
+        if s.song {
+            let k = unsafe { (s.tokens)(ctx, i) };
+            let sum: f32 = (0..k).map(|j| unsafe { (s.token_p)(ctx, i, j) }.max(1e-9).ln()).sum();
+            let sure = (sum / k.max(1) as f32).exp();
+            // One line for half a minute is a guess, and so is one that it is all too sure of after saying it before.
+            let long = t1 - t0 > 2400;
+            let again = sure > 0.95 && s.last.last() == Some(&text);
+            if !is_sung(&text) || long || again || s.strict && (sure < 0.4 || text.split_whitespace().count() < 4) {
+                continue;
+            }
+        }
         // A mishearing that does not stop shows itself by saying the same again and again.
         if text.is_empty() || s.last.iter().all(|l| *l == text) {
             continue;
@@ -898,14 +1013,22 @@ unsafe extern "C" fn new_lines(ctx: Ctx, _: *mut c_void, new: c_int, s: *mut c_v
         s.last.remove(0);
         s.last.push(text.clone());
         let time = |t: i64| (s.at.0 + t as f64 / 100.0).min(s.at.1);
-        for l in short(Line { from: time(t0), to: time(t1).max(time(t0) + 0.3), text }, s.most) {
+        let (mut from, to) = (time(t0), time(t1).max(time(t0) + 0.3));
+        if s.song {
+            from = later(from, to, &text);
+            s.found.push((from, to));
+            if s.quiet {
+                continue;
+            }
+        }
+        for l in short(Line { from, to, text }, s.most) {
             say(&format!("line\t{:.3}\t{:.3}\t{}", l.from, l.to, l.text));
         }
     }
 }
 
 impl Whisper {
-    fn new(folder: &Path, language: &str, card: bool) -> Result<Whisper, String> {
+    fn new(folder: &Path, language: &str, card: bool, big: bool) -> Result<Whisper, String> {
         let dir = folder.join(ENGINE);
         unsafe {
             let load = |n: &str| {
@@ -944,7 +1067,12 @@ impl Whisper {
             // The first thing in there is whether to use the graphics card.
             let how = defaults();
             *(how as *mut bool) = card;
-            let ctx = init(c(&folder.join(MODEL).to_string_lossy()).as_ptr(), how);
+            let load = |model: &str| init(c(&folder.join(model).to_string_lossy()).as_ptr(), how);
+            let mut big = big && folder.join(BIG).exists();
+            let mut ctx = if big { load(BIG) } else { load(MODEL) };
+            if big && ctx.is_null() {
+                (ctx, big) = (load(MODEL), false);
+            }
             if ctx.is_null() {
                 return Err("What was fetched for captions can't be read.".into());
             }
@@ -952,7 +1080,9 @@ impl Whisper {
                 function(w, c"whisper_full_default_params_by_ref")?;
             let mut params = *defaults(0);
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-            params.threads = (cores / 2).clamp(1, 12) as c_int;
+            // They wait for each other all the time. With the card, more of them only stand in the way, above all while
+            // something else keeps the processor busy.
+            params.threads = if card { 2 } else { (cores / 2).min(free_cores()).clamp(1, 12) as c_int };
             // What it wrote before leads it astray more often than it helps.
             params.max_text_ctx = 0;
             params.print_progress = false;
@@ -969,7 +1099,7 @@ impl Whisper {
                 free: function(w, c"whisper_vad_free_segments")?,
                 ctx: start(
                     c(&folder.join(SPEECH).to_string_lossy()).as_ptr(),
-                    VadStart { threads: params.threads, gpu: false, gpu_device: 0 },
+                    VadStart { threads: 1, gpu: false, gpu_device: 0 },
                 ),
                 params: VadParams { speech_pad_ms: 200, ..defaults() },
             };
@@ -984,6 +1114,12 @@ impl Whisper {
                 at: (0.0, 0.0),
                 last: vec![String::new(); 2],
                 most: 84,
+                tokens: function(w, c"whisper_full_n_tokens")?,
+                token_p: function(w, c"whisper_full_get_token_p")?,
+                song: false,
+                strict: false,
+                quiet: false,
+                found: vec![],
             });
             Ok(Whisper {
                 full: function(w, c"whisper_full")?,
@@ -995,6 +1131,9 @@ impl Whisper {
                 language: c(language),
                 vad,
                 sure: language != "auto",
+                big,
+                card,
+                large: None,
                 to,
             })
         }
@@ -1027,9 +1166,13 @@ impl Whisper {
     }
 
     fn hear(&mut self, sound: &[f32], at: f64) -> Result<(), String> {
-        let wrong = || WRONG.to_string();
         // Without looking for speech first it makes up words where there is only music or silence.
-        let speech = self.vad.speech(sound).ok_or_else(wrong)?;
+        let speech = self.vad.speech(sound).ok_or(WRONG)?;
+        self.hear_there(sound, at, speech)
+    }
+
+    fn hear_there(&mut self, sound: &[f32], at: f64, speech: Vec<Range<usize>>) -> Result<(), String> {
+        let wrong = || WRONG.to_string();
         if speech.is_empty() {
             return Ok(());
         }
@@ -1063,6 +1206,178 @@ impl Whisper {
     }
 }
 
+impl Whisper {
+    fn for_song(&mut self, card: bool) {
+        self.to.song = true;
+        // A chorus says the same again and again.
+        self.to.last = vec![String::new(); 5];
+        self.to.most = 44;
+        self.params.max_tokens = 160;
+        self.params.temperature_inc = if card { 0.5 } else { 0.0 };
+        self.card = card;
+        // It follows a few ways to understand it and takes the best. That finds much more of what is sung.
+        (self.params.strategy, self.params.beam_size) = (1, if card { 5 } else { 4 });
+    }
+
+    /// Whether somebody sings in it. It begins where that is most likely, and stops when it is sure.
+    fn sings(&mut self, sound: &[f32]) -> Result<bool, String> {
+        const WINDOW: usize = 30 * RATE as usize;
+        self.to.found.clear();
+        self.to.quiet = true;
+        let before = std::mem::replace(&mut self.params.temperature_inc, 0.0);
+        let n = sound.len().div_ceil(WINDOW);
+        for i in (0..n).map(|i| (i + n / 4) % n) {
+            self.listen_to(&sound[i * WINDOW..sound.len().min((i + 1) * WINDOW)], 0.0, false)?;
+            if self.to.found.len() > 1 {
+                break;
+            }
+        }
+        (self.to.quiet, self.params.temperature_inc) = (false, before);
+        self.to.last.fill(String::new());
+        Ok(self.to.found.len() > 1)
+    }
+
+    /// Singing is too different from speech to look for it first. So it listens to everything, and what it makes up
+    /// where nobody sings is left out.
+    fn hear_song(&mut self, sound: &[f32], at: f64) -> Result<(), String> {
+        const WINDOW: usize = 30 * RATE as usize;
+        let clear = self.vad.speech(sound).ok_or(WRONG)?;
+        let speech: usize = clear.iter().map(|r| r.len()).sum();
+        // The processor has no time for the rest when most of the voice is clear anyway, and one way to
+        // understand it is enough then.
+        if !self.card && speech * 5 > sound.len() {
+            self.params.strategy = 0;
+            let done = self.hear_there(sound, at, clear);
+            self.params.strategy = 1;
+            return done;
+        }
+        if !self.sure {
+            // The first seconds are often only music, so it asks at three places.
+            let mut all = vec![0.0; 256];
+            for part in [0.25, 0.5, 0.75] {
+                let from = ((sound.len() as f64 * part) as usize).min(sound.len().saturating_sub(WINDOW));
+                let (_, l) = self.languages(&sound[from..sound.len().min(from + WINDOW)])?;
+                all.iter_mut().zip(l).for_each(|(a, b)| *a += b / 3.0);
+            }
+            // They stand in the order of how much it knows of each. In music without words it likes to hear the last ones.
+            let best = (0..35).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap_or(0);
+            let l = unsafe { (self.lang_str)(best as c_int) };
+            self.sure = all[best] > 0.5 && !l.is_null();
+            self.language = if self.sure { unsafe { CStr::from_ptr(l) }.to_owned() } else { c("en") };
+        }
+        self.params.language = self.language.as_ptr();
+        let Some(large) = self.large.take() else { return self.write_song(sound, at, clear) };
+        // The large model makes up words for music without any. The small one does not, so it is asked first.
+        if speech <= 5 * RATE as usize && !self.sings(sound)? {
+            self.large = Some(large);
+            return Ok(());
+        }
+        let mut w = match large {
+            Large::There(w) => w,
+            Large::Loads(t) => match t.join() {
+                Ok(Ok(w)) => w.0,
+                _ => return self.write_song(sound, at, clear),
+            },
+        };
+        w.language = self.language.clone();
+        w.params.language = w.language.as_ptr();
+        let done = w.write_song(sound, at, clear);
+        self.large = Some(Large::There(w));
+        done
+    }
+
+    fn write_song(&mut self, sound: &[f32], at: f64, clear: Vec<Range<usize>>) -> Result<(), String> {
+        self.to.found.clear();
+        let place = |t: f64| (((t - at) * RATE) as usize).min(sound.len());
+        let end = at + sound.len() as f64 / RATE;
+        // Where a voice is clear the times are best, then everything else.
+        for r in clear {
+            if r.len() > RATE as usize {
+                self.listen_to(&sound[r.clone()], at + r.start as f64 / RATE, false)?;
+            }
+        }
+        for (from, to) in gaps(&self.to.found, at, end) {
+            self.listen_to(&sound[place(from)..place(to)], from, false)?;
+        }
+        if self.to.found.len() < 3 || self.big || !self.card {
+            return Ok(());
+        }
+        // Somebody sings here. Where it wrote nothing for a while it listens once more, harder.
+        for (from, to) in gaps(&self.to.found, at, end) {
+            self.listen_to(&sound[place(from)..place(to)], from, true)?;
+        }
+        Ok(())
+    }
+
+    fn listen_to(&mut self, part: &[f32], at: f64, strict: bool) -> Result<(), String> {
+        self.to.at = (at, at + part.len() as f64 / RATE);
+        self.to.strict = strict;
+        self.params.suppress_nst = strict;
+        self.params.audio_ctx = 0;
+        self.params.new_segment_data = &mut *self.to as *mut Saying as *mut c_void;
+        let done = unsafe { (self.full)(self.ctx, self.params, part.as_ptr(), part.len() as c_int) };
+        if done == 0 { Ok(()) } else { Err(WRONG.into()) }
+    }
+}
+
+/// The parts of a song where no line was found for long.
+fn gaps(found: &[(f64, f64)], from: f64, to: f64) -> Vec<(f64, f64)> {
+    let mut found = found.to_vec();
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let (mut all, mut at) = (vec![], from);
+    for (a, b) in found.into_iter().chain([(to, to)]) {
+        if a - at > 7.0 {
+            all.push((at, a));
+        }
+        at = b.max(at);
+    }
+    all
+}
+
+/// After a part without words a line often begins too early. Nobody takes that long for so few letters.
+fn later(from: f64, to: f64, text: &str) -> f64 {
+    let usual = 1.5 + text.chars().count() as f64 * 0.09;
+    if to - from > usual * 1.8 { to - usual } else { from }
+}
+
+/// Not what is made up out of music: the same few words over and over, and what stands under many videos.
+fn is_sung(text: &str) -> bool {
+    let low = text.to_lowercase();
+    let all: Vec<&str> = low.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let mut some = all.clone();
+    some.sort();
+    some.dedup();
+    let text = all.join(" ");
+    let whole = ["thank you", "thank you very much", "music playing", "upbeat music", "music", "you", "bye", "the end"];
+    let parts = [
+        "next video",
+        "next episode",
+        "see you next time",
+        "see you in the next",
+        "be right back",
+        "to be continued",
+        "for watching",
+        "subscribe",
+        "transcription by",
+        "transcribed by",
+        "subtitles by",
+        "captions by",
+        "this video",
+        "this is a production",
+        "department of",
+        "for more information",
+        "amara org",
+        "www",
+    ];
+    // One word that never ends. Japanese and Chinese have long ones too, but not from the same few letters.
+    let endless = all.iter().any(|w| {
+        let some: std::collections::HashSet<char> = w.chars().collect();
+        w.chars().count() > 30 && some.len() < 6
+    });
+    let same = all.len() >= 8 && some.len() * 4 <= all.len();
+    !(all.is_empty() || endless || same || whole.contains(&&*text) || parts.iter().any(|p| text.contains(p)))
+}
+
 impl Vad {
     fn speech(&self, sound: &[f32]) -> Option<Vec<Range<usize>>> {
         unsafe {
@@ -1094,7 +1409,7 @@ fn together(speech: Vec<Range<usize>>, pause: usize) -> Vec<Range<usize>> {
 
 /// Without signs that could not be read, and nothing when it only names a noise, like "[Music]".
 fn clean(text: &str) -> String {
-    let text = text.replace('\u{fffd}', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    let text = text.replace(['\u{fffd}', '♪', '♫'], "").split_whitespace().collect::<Vec<_>>().join(" ");
     let around = |a, b| text.starts_with(a) && text.ends_with(b) && text.matches(a).count() == 1;
     let noise = around('[', ']') || around('(', ')') || !text.chars().any(char::is_alphanumeric);
     if noise { String::new() } else { text }
@@ -1171,6 +1486,18 @@ mod tests {
         assert_eq!([" [Music]", "(sighs) ", "♪ ♪", "..."].map(clean), [""; 4]);
         assert_eq!(clean(" \u{fffd}Yes,  (no) \n maybe (so)"), "Yes, (no) maybe (so)");
         assert_eq!(clean("(a) or (b)"), "(a) or (b)");
+    }
+
+    #[test]
+    fn songs() {
+        assert_eq!(clean("♪ I am here ♪"), "I am here");
+        assert!(is_sung("Oh oh oh oh oh oh") && is_sung("Thank you for the light"));
+        assert!(!is_sung("Thank you.") && !is_sung(&"nini ".repeat(12)));
+        assert!(!is_sung("We'll see you next time!") && !is_sung(&format!("N{}", "a".repeat(40))));
+        assert!(is_sung(&('あ'..='ん').take(40).collect::<String>()));
+        assert_eq!(gaps(&[(30.0, 32.0), (10.0, 12.0), (34.0, 36.0)], 5.0, 50.0), [(12.0, 30.0), (36.0, 50.0)]);
+        assert_eq!(later(10.0, 14.0, "I left the light on in the kitchen"), 10.0);
+        assert!(later(0.0, 22.0, "I left the light on in the kitchen") > 16.0);
     }
 
     #[test]

@@ -24,6 +24,7 @@ Both libraries are used as they are, and you can put your own build in their pla
 |---|---|---|---|
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) b5907, with ggml | Captions from speech | MIT | The ggml authors |
 | [Whisper small](https://huggingface.co/ggerganov/whisper.cpp), as `ggml-small-q5_1.bin` | What it knows about languages | MIT | OpenAI |
+| [Whisper large v3 turbo](https://huggingface.co/ggerganov/whisper.cpp), as `ggml-large-v3-turbo-q5_0.bin` | The same, for good graphics cards | MIT | OpenAI |
 | [Silero VAD](https://huggingface.co/ggml-org/whisper-vad) 6.2.0, as `ggml-silero-v6.2.0.bin` | Finds where somebody speaks | MIT | Silero Team |
 
 ## In the program

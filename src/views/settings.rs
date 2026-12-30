@@ -111,7 +111,14 @@ const ROWS: &[Row] = &[
         "A click outside closes the window. Not in full screen, or when something is not saved.",
         Switch("click-away"),
     ),
-    row(0, "Startup", icons::PIN, "Stay on top", "The window lies over all others.", Switch("on-top")),
+    row(
+        0,
+        "Startup",
+        icons::PIN,
+        "Stay on top",
+        "The window lies over all others, but not when it fills the screen.",
+        Switch("on-top"),
+    ),
     row(0, "Startup", icons::CODE, "Use in the terminal", "Type oddviewer in any new terminal.", State(Does::Terminal)),
     row(
         0,

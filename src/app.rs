@@ -947,6 +947,7 @@ impl App {
     }
 
     pub fn jobs(&mut self) {
+        window::stay_on_top(self.hwnd, self.s.yes("on-top"));
         loop {
             let job = JOBS.lock().unwrap().pop_front();
             match job {
@@ -1849,7 +1850,7 @@ impl App {
             let words = format!("Getting the parts for captions, {done}%");
             return self.say(&words);
         }
-        let size: u64 = crate::captions::missing().iter().map(|p| p.size).sum();
+        let size = crate::captions::size();
         let mb = (size as f64 / 1e6).ceil();
         self.question = Some(Question {
             title: "Get what captions need?".into(),
@@ -1882,10 +1883,6 @@ impl App {
                 }
                 true
             });
-            if done.is_ok() {
-                post(|a| a.say("Almost ready. The first time takes up to a minute"));
-                crate::captions::prepare();
-            }
             *GETTING.lock().unwrap() = None;
             post(move |a| match done {
                 Ok(()) if a.kind == Kind::Video => a.run(Cmd::Captions),

@@ -139,7 +139,8 @@ impl Test {
                 "place" => {
                     let (w, h) = crate::window::client(a.hwnd);
                     let max = unsafe { windows::Win32::UI::WindowsAndMessaging::IsZoomed(a.hwnd).as_bool() };
-                    self.say(&format!("place {w} x {h}, max {max}, full {}", a.full.on.get()));
+                    let top = crate::window::on_top(a.hwnd);
+                    self.say(&format!("place {w} x {h}, max {max}, full {}, top {top}", a.full.on.get()));
                 }
                 "scale" => {
                     crate::window::TRY_SCALE.store(n[0] as u32, std::sync::atomic::Ordering::Relaxed);

@@ -18,9 +18,10 @@
 - Edit web pages, Markdown, and CSV tables too: click Edit, and you write at the place you were reading. Esc brings the finished page back
 - A click outside closes the window. Not in full screen, or when something is not saved. A setting turns it off
 - Photos and videos open as large as they are, songs in a small player, and documents as a page. When you make the window another size, the next file of that kind takes it over, and also when you left it maximized or in full screen
-- The window stays on top of all others. Ctrl+T or a setting turns that off
+- The window stays on top of all others, but not when it is maximized or in full screen. Ctrl+T or a setting turns that off
 - Songs have a look of their own: a large cover, and under it or beside it the name, the time that is left, and large buttons
 - Lyrics: press C in a song. They move along with the voice, and a click on a line goes there. They come from the song or an .lrc file beside it. If there are none, they are made on your PC from the sound
+- On a graphics card with 4 GB or more, a larger speech model writes lyrics and captions. It hears quiet singing much better, and is fetched once, 574 MB
 - Hold Space or the mouse on a video, and it plays twice as fast until you let go. The sign for it goes at the same moment
 - Ctrl and the wheel zoom into a video where the mouse is
 - Text can be as large as 48
