@@ -553,7 +553,8 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
     to_do.extend(roots.iter().filter_map(|n| Some((n.as_u64()? as usize, ONE, 0))));
     while let Some((n, by, deep)) = to_do.pop() {
         let Some(node) = json["nodes"].get(n) else { continue };
-        m.work += 1;
+        // Far more to do than for a corner. A million parts are still allowed.
+        m.work += 40;
         if deep > 60 {
             continue;
         }

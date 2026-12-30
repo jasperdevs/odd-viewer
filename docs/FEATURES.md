@@ -37,7 +37,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 |---|---|---|
 | One window | A file you open takes the place of the one before. | `one-window` |
 | Look | Light, dark, or the same as Windows. | `theme` |
-| Animations | Menus and pages move softly. | `animations` |
+| Animations | Things fade and move softly. Without it, all is there at once. | `animations` |
 | Bar with the tools | Over videos, and over photos if they have one. | `bar` |
 | Bar under photos | Without it, a right-click has everything. | `photo-bar` |
 | Window fits the picture | It takes the shape of each picture and video. | `window-fits` |
