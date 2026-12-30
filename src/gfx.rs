@@ -611,7 +611,26 @@ impl Painter {
         metrics(&l).height
     }
 
+    /// Lines of words and a note.
+    fn lyrics(&self, size: f32, r: Rect, c: Color) {
+        let k = size / 16.0;
+        let (x, y) = ((r.x + (r.w - size) / 2.0).round(), (r.y + (r.h - size) / 2.0).round());
+        let bar = |a: f32, b: f32, w: f32, h: f32| {
+            self.round(rect(x + a * k, y + b * k, w * k, h * k), w.min(h) * k / 2.0, c);
+        };
+        bar(1.0, 2.4, 14.0, 1.2);
+        bar(1.0, 6.4, 7.5, 1.2);
+        bar(1.0, 10.4, 5.0, 1.2);
+        // The stem, its flag, and the head
+        bar(11.4, 6.4, 1.2, 7.0);
+        bar(11.4, 6.4, 3.9, 1.7);
+        self.dot(x + 10.5 * k, y + 13.0 * k, 2.1 * k, c);
+    }
+
     pub fn icon(&self, g: &Gfx, icon: char, size: f32, r: Rect, c: Color) {
+        if icon == crate::ui::icons::LYRICS {
+            return self.lyrics(size, r, c);
+        }
         let mut b = [0u8; 4];
         self.text(g, icon.encode_utf8(&mut b), Font::icon(size), r, Align::Center, c);
     }

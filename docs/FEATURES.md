@@ -101,13 +101,14 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | One picture on, one back | Dot, comma |
 | Louder, quieter | Up, Down |
 | Sound off | M |
-| Subtitles, or make captions | C |
+| Subtitles, captions, or lyrics | C |
 
 ### Text
 
 | | |
 |---|---|
-| Write in it, and stop | E, Esc |
+| Write in a finished page, and back | E, Esc |
+| Next and previous file | Ctrl+Page Down, Ctrl+Page Up |
 | Save, save as | Ctrl+S, Ctrl+Shift+S |
 | Undo, redo | Ctrl+Z, Ctrl+Y |
 | Find and replace | Ctrl+H |

@@ -1882,6 +1882,10 @@ impl App {
                 }
                 true
             });
+            if done.is_ok() {
+                post(|a| a.say("Almost ready. The first time takes up to a minute"));
+                crate::captions::prepare();
+            }
             *GETTING.lock().unwrap() = None;
             post(move |a| match done {
                 Ok(()) if a.kind == Kind::Video => a.run(Cmd::Captions),

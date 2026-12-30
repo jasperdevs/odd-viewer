@@ -10,11 +10,12 @@
 - Take a picture or video anywhere to move the window. With Ctrl you pull the file out
 - Around a small picture it is black. A setting lets what is behind shine through
 - Photos have no bar any more, only arrows at the sides. A right-click has everything, and a setting brings the bar back
-- Write in text and code: press E. With undo, find and replace, and Ctrl+S, in the encoding the file has
+- Write in text and code at once, like in any editor. With undo, find and replace, and Ctrl+S, in the encoding the file has
 - The small picture over the line of a video shows the exact moment you point at
 - A click on a video pauses it
 - Captions for a video that has none: press C. They are made on your PC from the sound, in 99 languages, while you watch
-- Edit web pages, Markdown, and CSV tables too: press E, and you write at the place you were reading. Esc brings the finished page back
+- Captions and lyrics are made on the graphics card, from NVIDIA, AMD, or Intel. Where that does not work or is slower, the processor does it
+- Edit web pages, Markdown, and CSV tables too: click Edit, and you write at the place you were reading. Esc brings the finished page back
 - A click outside closes the window. Not in full screen, or when something is not saved. A setting turns it off
 - Photos and videos open as large as they are, songs in a small player, and documents as a page. When you make the window another size, the next file of that kind takes it over, and also when you left it maximized or in full screen
 - The window stays on top of all others. Ctrl+T or a setting turns that off

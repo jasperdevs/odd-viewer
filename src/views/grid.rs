@@ -308,7 +308,7 @@ impl View for GridView {
             Tool::Line,
         ];
         if self.writes {
-            tools.push(tool(icons::EDIT, "Edit (E)", Cmd::Edit));
+            tools.push(Tool::Words { text: "Edit".into(), width: 44.0, name: "Write in it (E)", cmd: Cmd::Edit });
         }
         tools.push(tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find));
         if self.sheets.len() > 1 {

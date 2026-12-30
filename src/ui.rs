@@ -46,7 +46,8 @@ pub mod icons {
     pub const OPEN_WITH: char = '\u{E7AC}';
     pub const INFO: char = '\u{E946}';
     pub const CAPTIONS: char = '\u{ED1E}';
-    pub const LYRICS: char = '\u{E8BD}';
+    /// Drawn by `Painter::icon`, because the font has none.
+    pub const LYRICS: char = '\u{F0001}';
     pub const REPEAT: char = '\u{E8EE}';
     pub const SPEED: char = '\u{EC57}';
     pub const EDIT: char = '\u{E70F}';
@@ -382,7 +383,7 @@ impl Pen<'_> {
         }
         let c = if !enabled {
             self.t.muted
-        } else if on && !self.t.contrast && self.t.accent.contrast(self.t.card) > 3.0 {
+        } else if on && !self.t.contrast && self.t.accent.contrast(self.t.card) > 4.5 {
             // A gray accent would look as if the button was switched off.
             self.t.accent
         } else {

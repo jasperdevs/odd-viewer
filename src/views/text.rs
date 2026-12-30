@@ -201,6 +201,8 @@ pub struct TextView {
     /// The file began with the sign that says how it is written.
     bom: bool,
     editing: bool,
+    /// Whether it can be saved without a change to damaged letters was looked at.
+    checked: bool,
     history: History,
     /// How far to the right the caret wants to be, going up and down.
     goal: Option<f32>,
@@ -242,6 +244,7 @@ impl TextView {
             path: None,
             bom,
             editing: false,
+            checked: false,
             history: History::new(),
             goal: None,
             follow: false,
@@ -249,10 +252,10 @@ impl TextView {
         }
     }
 
-    /// Where it can be written back to. An empty file is there to be written in.
+    /// Where it can be written back to. Then the text can be written in at once.
     pub fn of(mut self, path: &Path) -> TextView {
         self.path = Some(path.to_owned());
-        self.editing = self.lines.text.is_empty() && !path.starts_with(crate::archive::place());
+        self.editing = self.why_not().is_none();
         self
     }
 
@@ -289,6 +292,7 @@ impl TextView {
         let old = self.lines.text[r.clone()].to_vec();
         let at = r.start;
         if old != new {
+            self.check();
             let before = (self.at(self.from), self.at(self.to));
             self.put_in(r, new);
             self.history.add(at, old, new, before, how);
@@ -323,31 +327,29 @@ impl TextView {
         if self.line_end() == b"\r\n" { one.replace('\n', "\r\n").into_bytes() } else { one.into_bytes() }
     }
 
-    fn start(&mut self) {
-        let Some(path) = self.path.clone() else { return };
-        let say = |s: &'static str| crate::app::post(move |a| a.say(s));
-        if self.editing {
+    /// Why this text can only be read.
+    fn why_not(&self) -> Option<&'static str> {
+        if self.path.as_ref().is_some_and(|p| p.starts_with(crate::archive::place())) {
+            return Some("This file is inside an archive. Take it out to change it");
+        }
+        (self.lines.text.len() > edit::MOST).then_some("This file is too large to change here")
+    }
+
+    fn say_why_not(&self) {
+        if let Some(why) = self.why_not() {
+            crate::app::post(move |a| a.say(why));
+        }
+    }
+
+    /// Before the first change. What can't be read right would not be the same after saving.
+    fn check(&mut self) {
+        if std::mem::replace(&mut self.checked, true) {
             return;
         }
-        if path.starts_with(crate::archive::place()) {
-            return say("This file is inside an archive. Take it out to change it");
-        }
-        if self.lines.text.len() > edit::MOST {
-            return say("This file is too large to change here");
-        }
-        // What can't be read right would not be the same after saving.
         let (now, _) = edit::encode(&self.lines.text, self.lines.encoding, self.bom);
-        if !self.history.unsaved() && std::fs::read(&path).is_ok_and(|d| *d != *now) {
-            say("Some letters in this file are damaged. Saving changes them");
+        if self.path.as_ref().is_some_and(|p| std::fs::read(p).is_ok_and(|d| *d != *now)) {
+            crate::app::post(|a| a.say("Some letters in this file are damaged. Saving changes them"));
         }
-        self.editing = true;
-        // The caret starts where you look.
-        if self.picked().is_none() && (self.to.0 < self.top || self.to.0 > self.top + self.on_screen()) {
-            self.to = (self.top, 0);
-            self.from = self.to;
-        }
-        self.follow = true;
-        crate::app::post(|a| (a.ui.focus, a.ui.ring) = (0, false));
     }
 
     fn on_screen(&self) -> usize {
@@ -490,7 +492,7 @@ impl TextView {
                 if self.to.1 == deep { line.start } else { line.start + deep }
             }
             0x23 => line.end,
-            0x26 | 0x28 if m.ctrl => return false,
+            0x26 | 0x28 | 0x21 | 0x22 if m.ctrl => return false,
             0x26 | 0x28 | 0x21 | 0x22 => {
                 let n = if key < 0x25 { self.on_screen().saturating_sub(1).max(1) } else { 1 };
                 for _ in 0..n {
@@ -546,7 +548,7 @@ impl TextView {
                         }
                     }
                     0x1b if self.finding => self.finding = false,
-                    0x1b => self.editing = false,
+                    0x1b if picked.is_some() => self.from = self.to,
                     _ => return false,
                 }
                 return true;
@@ -1034,16 +1036,9 @@ impl View for TextView {
             .collect();
         let wrap = st.s.yes("wrap");
         let mut tools = vec![
-            tool(icons::LEFT, "Previous (Left)", Cmd::Step(-1)),
-            tool(icons::RIGHT, "Next (Right)", Cmd::Step(1)),
+            tool(icons::LEFT, "Previous (Ctrl+Page up)", Cmd::Step(-1)),
+            tool(icons::RIGHT, "Next (Ctrl+Page down)", Cmd::Step(1)),
             Tool::Line,
-            Tool::Button {
-                icon: icons::EDIT,
-                name: if self.editing { "Stop editing (Esc)" } else { "Edit (E)" },
-                on: self.editing,
-                enabled: true,
-                cmd: Cmd::Edit,
-            },
             tool(icons::SEARCH, "Find (Ctrl+F)", Cmd::Find),
             Tool::Button { icon: icons::WRAP, name: "Break long lines (W)", on: wrap, enabled: true, cmd: Cmd::Wrap },
             Tool::Words {
@@ -1114,6 +1109,8 @@ impl View for TextView {
 
     fn go_to_spot(&mut self, spot: (f64, f64)) {
         (self.top, self.off) = ((spot.0 as usize).min(self.lines.len() - 1), spot.1 as f32);
+        self.to = (self.top, 0);
+        self.from = self.to;
     }
 
     fn here(&self) -> Option<Here> {
@@ -1171,6 +1168,7 @@ impl View for TextView {
     }
 
     fn typed(&mut self, c: char) {
+        self.say_why_not();
         if self.editing && self.lines.text.len() < edit::MOST {
             if c == ' ' {
                 self.history.split();
@@ -1185,6 +1183,7 @@ impl View for TextView {
         }
         let page = self.area.h - 2.0 * self.row;
         match key {
+            0x21 | 0x22 if m.ctrl => return false,
             0x26 => self.rest -= self.row * 2.0,
             0x28 => self.rest += self.row * 2.0,
             0x21 => self.rest -= page,
@@ -1211,10 +1210,9 @@ impl View for TextView {
                 crate::files::copy_text(&String::from_utf8_lossy(&self.lines.text[p]));
                 crate::app::post(|a| a.say("Copied"));
             }
-            Cmd::Edit if self.editing => self.editing = false,
-            Cmd::Edit => self.start(),
+            Cmd::Edit => self.say_why_not(),
             Cmd::Replace => {
-                self.start();
+                self.say_why_not();
                 self.with.get_or_insert_default();
                 return self.cmd(&Cmd::Find, _hwnd, s);
             }
@@ -1251,7 +1249,6 @@ impl View for TextView {
 
     fn menu(&self) -> Vec<Item> {
         vec![
-            Item { on: self.editing, ..item(icons::EDIT, "Edit", "E", Cmd::Edit) },
             item(icons::SAVE, "Save", "Ctrl+S", Cmd::SaveCopy),
             item(' ', "Save as...", "Ctrl+Shift+S", Cmd::SetText("save".into(), "as".into())),
             line(),

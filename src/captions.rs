@@ -32,12 +32,15 @@ pub struct Part {
 }
 
 const ENGINE: &str = "whisper-b5907";
+/// Made from the same source as the engine. Another version does not fit to it.
+const CARD: &str = "graphics-b12359";
 const MODEL: &str = "ggml-small-q5_1.bin";
 const SPEECH: &str = "ggml-silero-v6.2.0.bin";
 
 /// The engine, what it knows about 99 languages, and a small one that finds where somebody speaks. All are MIT.
+/// The last one lets the graphics card do the work, whoever made it. It comes from llama.cpp, which has the same core.
 /// The addresses name one version, so what lies there does not change.
-pub const PARTS: [Part; 3] = [
+pub const PARTS: [Part; 4] = [
     Part {
         name: "whisper-bin-x64.zip",
         url: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
@@ -56,6 +59,12 @@ pub const PARTS: [Part; 3] = [
         size: 885_098,
         sha256: "2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987",
     },
+    Part {
+        name: "llama-b12359-bin-win-vulkan-x64.zip",
+        url: "https://github.com/ggml-org/llama.cpp/releases/download/b12359/llama-b12359-bin-win-vulkan-x64.zip",
+        size: 38_090_643,
+        sha256: "e8d18c6e4210cca87e7307c2ea78363ac8d158e4e1397358ec96ab70b53a0d5e",
+    },
 ];
 
 fn folder() -> PathBuf {
@@ -66,9 +75,21 @@ fn folder() -> PathBuf {
     crate::settings::folder().join("captions")
 }
 
+/// Where a zip goes to, and what has to be in it.
+fn inside(p: &Part) -> (&'static str, &'static str) {
+    if p.name.contains("vulkan") { (CARD, "ggml-vulkan.dll") } else { (ENGINE, "whisper.dll") }
+}
+
+/// The driver of every newer graphics card brings this.
+fn has_card() -> bool {
+    let windows = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
+    Path::new(&windows).join("System32\\vulkan-1.dll").exists() && cards().is_some()
+}
+
 fn is_there(dir: &Path, p: &Part) -> bool {
     if p.name.ends_with(".zip") {
-        return dir.join(ENGINE).join("whisper.dll").exists();
+        let (place, file) = inside(p);
+        return dir.join(place).join(file).exists();
     }
     std::fs::metadata(dir.join(p.name)).is_ok_and(|m| m.len() == p.size)
 }
@@ -76,7 +97,7 @@ fn is_there(dir: &Path, p: &Part) -> bool {
 /// What still has to be fetched. Nothing when captions can be made.
 pub fn missing() -> Vec<&'static Part> {
     let dir = folder();
-    PARTS.iter().filter(|p| !is_there(&dir, p)).collect()
+    PARTS.iter().filter(|p| !is_there(&dir, p) && (inside(p).0 != CARD || has_card())).collect()
 }
 
 /// Fetches what is missing. `tell` hears how many bytes are there of how many, and says whether to go on.
@@ -135,7 +156,7 @@ fn take_in(dir: &Path, p: &Part, new: &Path) -> Result<(), String> {
         drop(file);
         return std::fs::rename(new, dir.join(p.name)).map_err(words);
     }
-    let half = dir.join(format!("{ENGINE}.{}.new", std::process::id()));
+    let half = dir.join(format!("{}.{}.new", inside(p).0, std::process::id()));
     let _ = std::fs::remove_dir_all(&half);
     std::fs::create_dir_all(&half).map_err(words)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
@@ -143,11 +164,12 @@ fn take_in(dir: &Path, p: &Part, new: &Path) -> Result<(), String> {
         let mut f = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = f.name().map_err(|e| e.to_string())?.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         // The tools and tests in it are of no use here.
-        if name == "whisper.dll" || name.starts_with("ggml") && name.ends_with(".dll") {
+        let engine = inside(p).0 == ENGINE && name.starts_with("ggml") && name.ends_with(".dll");
+        if name == inside(p).1 || engine {
             std::io::copy(&mut f, &mut std::fs::File::create(half.join(name)).map_err(words)?).map_err(words)?;
         }
     }
-    let place = dir.join(ENGINE);
+    let place = dir.join(inside(p).0);
     let _ = std::fs::remove_dir_all(&place);
     std::fs::rename(&half, place).map_err(words)
 }
@@ -241,36 +263,68 @@ pub fn start(file: &Path, from: f64, wish: &Wish, tell: impl Fn(News) + Send + '
         sound.clone().into(),
         if wish.song { "song" } else { "speech" }.into(),
     ];
-    // Not in the way of the video, and without a black window.
-    const BELOW_NORMAL: u32 = 0x4000;
-    const NO_WINDOW: u32 = 0x0800_0000;
-    let child = second_program(&words)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(BELOW_NORMAL | NO_WINDOW)
-        .spawn();
-    let mut child = child.map_err(|e| e.to_string())?;
-    let out = child.stdout.take().unwrap();
+    let state = cards_state(&folder());
+    if state.is_none() {
+        // Nobody knows yet what the graphics card is worth here. This time without it, and meanwhile it is tried.
+        std::thread::spawn(prepare);
+    }
+    let run = move |card: bool| {
+        let mut words = words.to_vec();
+        words.push(if card { "card" } else { "processor" }.into());
+        spawn(&words)
+    };
+    let mut card = state == Some(true);
+    let mut child = run(card).map_err(|e| e.to_string())?;
+    let mut out = child.stdout.take().unwrap();
     let job = Job { file: growing.clone(), child: Arc::new(Mutex::new(Some(child))), over: Default::default() };
-    let (child, over) = (job.child.clone(), job.over.clone());
+    let (slot, over) = (job.child.clone(), job.over.clone());
     std::thread::spawn(move || {
-        let tell = |n| {
-            if !over.load(Ordering::SeqCst) {
+        let stopped = || over.load(Ordering::SeqCst);
+        // What was said before the graphics card gave up is not said again.
+        let (told, second) = (std::cell::RefCell::new(Vec::<f64>::new()), std::cell::Cell::new(false));
+        let tell = |n: News| {
+            if let News::Line(l) = &n {
+                if second.get() && told.borrow().iter().any(|t| (t - l.from).abs() < 0.5) {
+                    return;
+                }
+                told.borrow_mut().push(l.from);
+            }
+            if !stopped() {
                 tell(n);
             }
         };
-        let end = listen(out, &growing, &tell);
-        // Its way in stays open until here. When this program ends early, that closes, and the other one ends too.
-        let c = child.lock().unwrap().take();
-        if let Some(mut c) = c {
-            let _ = c.kill();
-            let _ = c.wait();
-        }
+        let end = loop {
+            let end = listen(out, &growing, &tell);
+            // Its way in stays open until here. When this program ends early, that closes, and the other one ends too.
+            let c = slot.lock().unwrap().take();
+            if let Some(mut c) = c {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+            if end.is_ok() || !card || stopped() || end.as_ref().is_err_and(|e| e == NO_SOUND) {
+                break end;
+            }
+            // Drivers can fail in many ways. The processor always works.
+            card = false;
+            second.set(true);
+            set_cards_state(&folder(), false);
+            match run(false) {
+                Ok(mut c) => {
+                    out = c.stdout.take().unwrap();
+                    *slot.lock().unwrap() = Some(c);
+                    if stopped()
+                        && let Some(c) = slot.lock().unwrap().as_mut()
+                    {
+                        let _ = c.kill();
+                    }
+                }
+                Err(e) => break Err(e.to_string()),
+            }
+        };
         let _ = std::fs::remove_file(&sound);
         let place = made.join(format!("{name}.srt"));
         tell(match end {
-            Ok(lines) if !over.load(Ordering::SeqCst) => match write_all(&place, &lines) {
+            Ok(lines) if !stopped() => match write_all(&place, &lines) {
                 Ok(()) => News::Done(place),
                 Err(e) => News::Failed(e.to_string()),
             },
@@ -280,6 +334,100 @@ pub fn start(file: &Path, from: f64, wish: &Wish, tell: impl Fn(News) + Send + '
         let _ = std::fs::remove_file(&growing);
     });
     Ok(job)
+}
+
+const NO_SOUND: &str = "There is no sound in it that can be played.";
+
+/// Not in the way of the video, and without a black window.
+fn spawn(words: &[OsString]) -> std::io::Result<Child> {
+    const BELOW_NORMAL: u32 = 0x4000;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    second_program(words)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(BELOW_NORMAL | NO_WINDOW)
+        .spawn()
+}
+
+// The graphics card
+
+/// All graphics cards of this computer with their drivers. None when there is no real one.
+fn cards() -> Option<String> {
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::core::Interface;
+    let mut all = vec![];
+    unsafe {
+        let f: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        for i in 0.. {
+            let Ok(a) = f.EnumAdapters1(i) else { break };
+            let Ok(d) = a.GetDesc1() else { continue };
+            if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 == 0 {
+                let driver = a.CheckInterfaceSupport(&IDXGIDevice::IID).unwrap_or(0);
+                all.push(format!("{:x}:{:x}:{driver:x}", d.VendorId, d.DeviceId));
+            }
+        }
+    }
+    all.sort();
+    all.dedup();
+    (!all.is_empty()).then(|| all.join(" "))
+}
+
+/// Whether the graphics card is the better one here. None when that is not known, also after a new driver.
+fn cards_state(dir: &Path) -> Option<bool> {
+    if !dir.join(CARD).join("ggml-vulkan.dll").exists() {
+        return Some(false);
+    }
+    let Some(cards) = cards() else { return Some(false) };
+    let said = std::fs::read_to_string(dir.join(CARD).join("tried.txt")).ok()?;
+    let (good, on) = said.split_once('\n')?;
+    (on == cards).then_some(good == "yes")
+}
+
+fn set_cards_state(dir: &Path, good: bool) {
+    let words = format!("{}\n{}", if good { "yes" } else { "no" }, cards().unwrap_or_default());
+    let _ = std::fs::write(dir.join(CARD).join("tried.txt"), words);
+}
+
+/// Tries the graphics card, once for each driver. The first time the driver has to get ready, which can take a while.
+pub fn prepare() {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock().unwrap();
+    let dir = folder();
+    if cards_state(&dir).is_some() {
+        return;
+    }
+    let Ok(mut child) = spawn(&[dir.clone().into(), "try".into()]) else { return };
+    let out = child.stdout.take().unwrap();
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let good = std::io::BufReader::new(out).lines().map_while(Result::ok).any(|l| l == "good");
+        let _ = send.send(good);
+    });
+    let good = answer.recv_timeout(Duration::from_secs(180)).unwrap_or(false);
+    let _ = child.kill();
+    let _ = child.wait();
+    set_cards_state(&dir, good);
+}
+
+/// The second program asks here whether the graphics card is faster and hears the same.
+fn try_card(dir: &Path) -> Result<bool, String> {
+    // Some tones that come and go. What it is does not matter, only that both find the same in it.
+    let sound: Vec<f32> = (0..10 * RATE as usize)
+        .map(|i| {
+            let t = i as f32 / RATE as f32;
+            let wave = |f: f32| (t * f * std::f32::consts::TAU).sin();
+            (wave(140.0) + wave(420.0) * 0.6 + wave(1260.0) * 0.3) * (0.5 + 0.5 * wave(3.0)) * 0.2
+        })
+        .collect();
+    let mut card = Whisper::new(dir, "en", true)?;
+    let (_, first) = card.languages(&sound)?;
+    let (fast, again) = card.languages(&sound)?;
+    card.warm(&sound);
+    let mut slow = Whisper::new(dir, "en", false)?;
+    let (time, right) = slow.languages(&sound)?;
+    let same = |a: &[f32]| a.iter().zip(&right).all(|(a, b)| (a - b).abs() < 0.1);
+    Ok(fast < time && same(&first) && same(&again))
 }
 
 #[cfg(not(test))]
@@ -394,18 +542,25 @@ fn work(words: &[OsString]) -> i32 {
         let _ = std::io::stdin().read(&mut [0]);
         std::process::exit(1);
     });
+    if let [folder, what] = words
+        && what == "try"
+    {
+        say(if try_card(Path::new(folder)) == Ok(true) { "good" } else { "bad" });
+        // What a driver does at the end is not waited for.
+        std::process::exit(0);
+    }
     let done = hear(words);
     match &done {
         Ok(()) => say("done"),
         Err(e) => say(&format!("failed\t{e}")),
     }
-    done.is_err() as i32
+    std::process::exit(done.is_err() as i32)
 }
 
 fn hear(words: &[OsString]) -> Result<(), String> {
-    let [folder, file, from, track, language, sound, what] = words else { return Err("Wrong call.".into()) };
+    let [folder, file, from, track, language, sound, what, card] = words else { return Err("Wrong call.".into()) };
     let (track, from) = (track.to_string_lossy(), from.to_string_lossy().parse::<f64>().unwrap_or(0.0));
-    let mut w = Whisper::new(Path::new(folder), &language.to_string_lossy())?;
+    let mut w = Whisper::new(Path::new(folder), &language.to_string_lossy(), card == "card")?;
     if what == "song" {
         // A voice over music is less clear, and a chorus says the same again and again.
         w.vad.params.threshold = 0.25;
@@ -425,7 +580,7 @@ fn hear(words: &[OsString]) -> Result<(), String> {
             long = LONG;
         }
         if s.failed && !s.any {
-            return Err("There is no sound in it that can be played.".into());
+            return Err(NO_SOUND.into());
         }
         Ok(())
     };
@@ -669,6 +824,8 @@ unsafe fn function<F: Copy>(m: HMODULE, name: &CStr) -> Result<F, String> {
 
 type Ctx = *mut c_void;
 
+const WRONG: &str = "The speech could not be understood.";
+
 /// The same as in whisper.h, too.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -748,7 +905,7 @@ unsafe extern "C" fn new_lines(ctx: Ctx, _: *mut c_void, new: c_int, s: *mut c_v
 }
 
 impl Whisper {
-    fn new(folder: &Path, language: &str) -> Result<Whisper, String> {
+    fn new(folder: &Path, language: &str, card: bool) -> Result<Whisper, String> {
         let dir = folder.join(ENGINE);
         unsafe {
             let load = |n: &str| {
@@ -761,8 +918,20 @@ impl Whisper {
                 function(w, c"whisper_log_set")?;
             quiet(silent, std::ptr::null_mut());
             // There is one for each kind of processor. It takes the best that runs here.
+            static FOUND: std::sync::Once = std::sync::Once::new();
             let find: unsafe extern "C" fn(*const c_char) = function(ggml, c"ggml_backend_load_all_from_path")?;
-            find(c(&dir.to_string_lossy()).as_ptr());
+            let one: unsafe extern "C" fn(*const c_char) -> *mut c_void = function(ggml, c"ggml_backend_load")?;
+            FOUND.call_once(|| {
+                if card {
+                    one(c(&folder.join(CARD).join("ggml-vulkan.dll").to_string_lossy()).as_ptr());
+                }
+                find(c(&dir.to_string_lossy()).as_ptr());
+            });
+            // One that can compute, alone or as a part of the processor
+            let by_type: unsafe extern "C" fn(c_int) -> *mut c_void = function(ggml, c"ggml_backend_dev_by_type")?;
+            if card && by_type(1).is_null() && by_type(2).is_null() {
+                return Err("The graphics card can't be used.".into());
+            }
             let count: unsafe extern "C" fn() -> usize = function(ggml, c"ggml_backend_dev_count")?;
             if count() == 0 {
                 return Err("Captions need the Visual C++ Runtime of Microsoft.".into());
@@ -772,7 +941,10 @@ impl Whisper {
                 function(w, c"whisper_context_default_params_by_ref")?;
             let init: unsafe extern "C" fn(*const c_char, *mut c_void) -> Ctx =
                 function(w, c"whisper_init_from_file_with_params")?;
-            let ctx = init(c(&folder.join(MODEL).to_string_lossy()).as_ptr(), defaults());
+            // The first thing in there is whether to use the graphics card.
+            let how = defaults();
+            *(how as *mut bool) = card;
+            let ctx = init(c(&folder.join(MODEL).to_string_lossy()).as_ptr(), how);
             if ctx.is_null() {
                 return Err("What was fetched for captions can't be read.".into());
             }
@@ -780,7 +952,7 @@ impl Whisper {
                 function(w, c"whisper_full_default_params_by_ref")?;
             let mut params = *defaults(0);
             let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
-            params.threads = (cores / 2).clamp(1, 8) as c_int;
+            params.threads = (cores / 2).clamp(1, 12) as c_int;
             // What it wrote before leads it astray more often than it helps.
             params.max_text_ctx = 0;
             params.print_progress = false;
@@ -828,8 +1000,34 @@ impl Whisper {
         }
     }
 
+    /// How likely each language is, and how many seconds it took to find out.
+    fn languages(&mut self, sound: &[f32]) -> Result<(f64, Vec<f32>), String> {
+        let (began, threads) = (std::time::Instant::now(), self.params.threads);
+        // More room than there are languages
+        let mut all = vec![0.0; 256];
+        let found = unsafe {
+            (self.to_mel)(self.ctx, sound.as_ptr(), sound.len() as c_int, threads) == 0
+                && (self.detect)(self.ctx, 0, threads, all.as_mut_ptr()) >= 0
+        };
+        if found && all.iter().all(|p| p.is_finite()) {
+            Ok((began.elapsed().as_secs_f64(), all))
+        } else {
+            Err(WRONG.into())
+        }
+    }
+
+    /// The driver keeps what it makes ready here for the next time.
+    fn warm(&mut self, sound: &[f32]) {
+        let (language, mut p) = (c("en"), self.params);
+        (p.language, p.new_segment, p.max_tokens) = (language.as_ptr(), None, 24);
+        for size in [768, 0] {
+            p.audio_ctx = size;
+            unsafe { (self.full)(self.ctx, p, sound.as_ptr(), sound.len() as c_int) };
+        }
+    }
+
     fn hear(&mut self, sound: &[f32], at: f64) -> Result<(), String> {
-        let wrong = || "The speech could not be understood.".to_string();
+        let wrong = || WRONG.to_string();
         // Without looking for speech first it makes up words where there is only music or silence.
         let speech = self.vad.speech(sound).ok_or_else(wrong)?;
         if speech.is_empty() {
@@ -838,19 +1036,15 @@ impl Whisper {
         if !self.sure {
             let some: Vec<f32> =
                 speech.iter().flat_map(|r| &sound[r.clone()]).take(30 * RATE as usize).copied().collect();
-            let threads = self.params.threads;
-            let l = unsafe {
-                if (self.to_mel)(self.ctx, some.as_ptr(), some.len() as c_int, threads) != 0 {
-                    return Err(wrong());
-                }
-                (self.lang_str)((self.detect)(self.ctx, 0, threads, std::ptr::null_mut()))
-            };
+            let (_, all) = self.languages(&some)?;
+            let best = (0..all.len()).max_by(|a, b| all[*a].total_cmp(&all[*b])).unwrap_or(0);
+            let l = unsafe { (self.lang_str)(best as c_int) };
             if l.is_null() {
                 return Err(wrong());
             }
-            // Two pieces that agree settle the language. One alone may be a song or a few foreign words.
+            // Two pieces that agree settle the language, or one without a doubt. Otherwise it may be a few foreign words.
             let l = unsafe { CStr::from_ptr(l) }.to_owned();
-            self.sure = l == self.language;
+            self.sure = l == self.language || all[best] > 0.9;
             self.language = l;
         }
         self.params.language = self.language.as_ptr();
@@ -951,8 +1145,8 @@ mod tests {
     #[test]
     #[ignore]
     fn second_program() {
-        let words: Vec<OsString> = (0..7).map_while(|i| std::env::var_os(format!("{CALL}{i}"))).collect();
-        if words.len() == 7 {
+        let words: Vec<OsString> = (0..8).map_while(|i| std::env::var_os(format!("{CALL}{i}"))).collect();
+        if words.len() == 8 || words.len() == 2 {
             println!();
             std::process::exit(work(&words));
         }
@@ -1058,12 +1252,31 @@ mod tests {
             std::fs::read_dir(d.join(ENGINE)).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
         names.sort();
         assert_eq!(names, ["ggml-bad.dll", "ggml-cpu-x64.dll", "whisper.dll"]);
+        // Of the part for the graphics card only one file is taken, and it stays apart from the engine.
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+        for n in ["ggml-vulkan.dll", "ggml-base.dll", "llama.dll"] {
+            z.start_file(n, zip::write::SimpleFileOptions::default()).unwrap();
+        }
+        let card = part("llama-win-vulkan-x64.zip", z.finish().unwrap().into_inner());
+        assert_eq!((is_there(&d, &card), cards_state(&d)), (false, Some(false)));
+        get_all(&d, &[&card], |_, _| true).unwrap();
+        assert!(is_there(&d, &card) && std::fs::read_dir(d.join(CARD)).unwrap().count() == 1);
+        if cards().is_some() {
+            // Not tried yet, tried, and tried with another driver
+            assert_eq!(cards_state(&d), None);
+            for good in [true, false] {
+                set_cards_state(&d, good);
+                assert_eq!(cards_state(&d), Some(good));
+            }
+            std::fs::write(d.join(CARD).join("tried.txt"), "yes\nanother").unwrap();
+            assert_eq!(cards_state(&d), None);
+        }
         // Another file than the promised one, one that is too long, and one nobody wants any more
         let wrong = Part { name: "b.bin", sha256: PARTS[0].sha256, ..part("b.bin", vec![1; 10]) };
         let longer = Part { name: "c.bin", size: 9, ..part("c.bin", vec![1; 10]) };
         assert!(get_all(&d, &[&wrong], |_, _| true).is_err() && get_all(&d, &[&longer], |_, _| true).is_err());
         assert_eq!(get_all(&d, &[&model], |n, _| n == 0).unwrap_err(), "Stopped.");
-        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&d).unwrap().count(), 3);
     }
 
     /// A beep at 1 second and one at 40, with silence around them.
