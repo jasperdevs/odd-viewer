@@ -36,9 +36,10 @@ It looks into a file before it believes the name. A file it does not know is sho
 | One window | A file you open takes the place of the one before. | `one-window` |
 | Look | Light, dark, or the same as Windows. | `theme` |
 | Animations | Menus and pages move softly. | `animations` |
-| Bar with the tools | Over pictures and videos. | `bar` |
+| Bar with the tools | Over videos, and over photos if they have one. | `bar` |
+| Bar under photos | Without it, a right-click has everything. | `photo-bar` |
 | Window fits the picture | It takes the shape of each picture and video. | `window-fits` |
-| See-through window | Around a picture, what is behind shines through. | `glass` |
+| See-through window | Around a small picture you see what is behind, and not black. | `glass` |
 | Go around | After the last file comes the first one again. | `around` |
 | Ask before deleting | Files go to the Recycle Bin either way. | `ask-delete` |
 | Size | How large a picture is when it opens. | `zoom` |
@@ -95,6 +96,15 @@ It looks into a file before it believes the name. A file it does not know is sho
 | Louder, quieter | Up, Down |
 | Sound off | M |
 | Subtitles | C |
+
+### Text
+
+| | |
+|---|---|
+| Write in it, and stop | E, Esc |
+| Save, save as | Ctrl+S, Ctrl+Shift+S |
+| Undo, redo | Ctrl+Z, Ctrl+Y |
+| Find and replace | Ctrl+H |
 
 ### PDFs
 

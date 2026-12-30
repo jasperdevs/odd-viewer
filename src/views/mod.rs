@@ -47,7 +47,7 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
     let about = std::fs::metadata(path).map_err(|e| why(&e))?;
     let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let bytes = || bytes::BytesView::new(path).map_err(|e| why(&e));
-    let text = || -> Made { ready(text::TextView::new(read(path)?, &name)) };
+    let text = || -> Made { ready(text::TextView::new(read(path)?, &name).of(path)) };
     match (how, kind) {
         (As::Bytes, _) => ready(bytes()?),
         (As::Text, _) | (_, Kind::Text) if about.len() > MOST_TEXT => ready(bytes()?),

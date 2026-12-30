@@ -34,6 +34,11 @@ pub struct VideoView {
     remember: bool,
     subtitles_off: bool,
     words_up: bool,
+    /// What the player was asked for last while the line is held, and if it is the very picture.
+    asked: Option<(f64, bool)>,
+    /// The button went down on the video, and the mouse has not moved since.
+    clicked: bool,
+    moved: Instant,
     /// What Windows says about its size, until the player knows.
     pub guess: Option<(f32, f32)>,
 }
@@ -77,6 +82,9 @@ impl VideoView {
             remember: s.yes("remember"),
             subtitles_off: !s.yes("subtitles"),
             words_up: false,
+            asked: None,
+            clicked: false,
+            moved: Instant::now(),
             guess: None,
         }
     }
@@ -169,21 +177,32 @@ impl VideoView {
         let moved = st.pen.slider("timeline", (t / long) as f32, line, "Position", 4.0);
         if let Some(v) = moved {
             let to = v as f64 * long;
-            if !self.dragging {
+            let first = !self.dragging;
+            if first {
                 self.dragging = true;
+                self.asked = None;
                 self.was_playing = self.playing();
                 self.player.set("pause", true);
             }
             let far = self.wanted.is_none_or(|(w, _)| (w - to).abs() > 0.01);
-            if far && !self.now.seeking && self.last_jump.elapsed().as_millis() > 30 {
-                self.jump(to, false);
+            if far {
+                self.moved = Instant::now();
             }
             self.wanted = Some((to, Instant::now()));
+            // While the hand moves, near is enough and never waits. Where it rests, it is the very picture.
+            let exact = first || self.moved.elapsed().as_millis() > 90;
+            let new = self.asked.is_none_or(|(t, e)| (t - to).abs() > 0.01 || (exact && !e));
+            if new && !self.now.seeking && (first || self.last_jump.elapsed().as_millis() > 30) {
+                self.jump(to, exact);
+                self.asked = Some((to, exact));
+            }
             st.pen.ui.again = true;
         } else if self.dragging {
             self.dragging = false;
             let to = self.wanted.map_or(t, |w| w.0);
-            self.jump(to, true);
+            if self.asked.take().is_none_or(|(a, e)| !e || (a - to).abs() > 0.01) {
+                self.jump(to, true);
+            }
             if self.was_playing {
                 self.player.set("pause", false);
             }
@@ -191,53 +210,46 @@ impl VideoView {
         // What is there, before you go there.
         if st.pen.ui.hot == key || self.dragging {
             let x = st.pen.ui.x.clamp(line.x, line.right());
+            st.pen.p.round(rect(x - 1.0, line.y + line.h / 2.0 - 7.0, 2.0, 14.0), 1.0, st.pen.t.text.alpha(0.7));
             let at = ((x - line.x) / line.w) as f64 * long;
             self.show_preview(st, x, line.y, at);
         }
     }
 
+    /// A card over the line: the picture, and under it the time. Its middle is where the mouse is.
     fn show_preview(&mut self, st: &mut Stage, x: f32, y: f32, at: f64) {
-        let mut top = y - 12.0;
+        use windows::Win32::Graphics::Direct2D::Common::*;
+        use windows::Win32::Graphics::Direct2D::*;
         if self.now.picture && self.kind == Kind::Video {
             let p = self.preview.get_or_insert_with(|| crate::preview::Preview::new(&self.path));
             p.want(at);
             if let Some((t, w, h, data)) = p.take() {
-                let props = pixel_props(
-                    windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE,
-                    windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS_NONE,
-                );
-                let size = windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_U { width: w, height: h };
+                let props = pixel_props(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
+                let size = D2D_SIZE_U { width: w, height: h };
                 let b = unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props) };
                 self.preview_bitmap = b.ok().map(|b| (t, b));
             }
-            if let Some((_, b)) = &self.preview_bitmap {
-                let s = unsafe { b.GetSize() };
-                let (w, h) = (s.width / 2.0 * 1.25, s.height / 2.0 * 1.25);
-                let left = (x - w / 2.0).clamp(st.area.x + 8.0, (st.area.right() - w - 8.0).max(st.area.x + 8.0));
-                let r = rect(left.round(), (top - h - 8.0).round(), w, h);
-                st.pen.p.round(r.inset(-4.0), 8.0, st.pen.t.popup);
-                unsafe {
-                    st.pen.p.dc.DrawBitmap(
-                        b,
-                        Some(&r.d2d()),
-                        st.bar,
-                        windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_LINEAR,
-                        None,
-                        None,
-                    )
-                };
-                top = r.bottom() + 4.0 - 26.0;
-            }
         }
-        let w = st.pen.g.width(&time_words(at), SMALL) + 16.0;
-        let b = rect(
-            (x - w / 2.0).round(),
-            (top - 2.0 - if self.preview_bitmap.is_some() { 0.0 } else { 24.0 }).round(),
-            w,
-            24.0,
-        );
-        st.pen.p.round(b, 4.0, st.pen.t.popup);
-        st.pen.p.text(st.pen.g, &time_words(at), SMALL, b, Align::Center, st.pen.t.text);
+        let words = if self.now.length < 60.0 { format!("0:{at:04.1}") } else { time_words(at) };
+        let (mut w, mut h) = (st.pen.g.width(&words, SMALL) + 20.0, 26.0);
+        let mut picture = None;
+        if let Some((_, b)) = &self.preview_bitmap {
+            let s = unsafe { b.GetSize() };
+            // Not larger than a third of a small window.
+            let k = (st.area.w * 0.4 / s.width).min(st.area.h * 0.34 / s.height).min(0.5);
+            let (pw, ph) = ((s.width * k).round(), (s.height * k).round());
+            (w, h) = (w.max(pw + 8.0), ph + 4.0 + h);
+            picture = Some((b.clone(), pw, ph));
+        }
+        let left = (x - w / 2.0).clamp(st.area.x + 8.0, (st.area.right() - w - 8.0).max(st.area.x + 8.0));
+        let card = rect(left.round(), (y - 12.0 - h).round(), w, h);
+        st.pen.p.round(card, 8.0, st.pen.t.popup);
+        if let Some((b, pw, ph)) = picture {
+            let r = rect((card.x + (w - pw) / 2.0).round(), card.y + 4.0, pw, ph);
+            st.pen.p.picture(&b, r, 5.0);
+        }
+        let under = rect(card.x, card.bottom() - 26.0, card.w, 26.0);
+        st.pen.p.text(st.pen.g, &words, SMALL, under, Align::Center, st.pen.t.text);
     }
 }
 
@@ -410,9 +422,15 @@ impl View for VideoView {
 
     fn press(&mut self, x: f32, y: f32, _m: Mods, _clicks: u32) {
         self.grab = Some((x, y, self.pan));
+        self.clicked = true;
+    }
+
+    fn click(&mut self) -> Option<Cmd> {
+        (std::mem::take(&mut self.clicked) && self.kind == Kind::Video).then_some(Cmd::Play)
     }
 
     fn drag(&mut self, x: f32, y: f32) {
+        self.clicked &= self.grab.is_some_and(|(gx, gy, _)| (x - gx).abs() + (y - gy).abs() < 4.0);
         if let Some((gx, gy, p)) = self.grab
             && self.zoom > 0.0
         {

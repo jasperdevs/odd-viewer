@@ -36,6 +36,8 @@ pub enum Cmd {
     Turn(i32),
     Flip,
     SaveCopy,
+    Edit,
+    Replace,
     Play,
     Seek(f64),
     Frame(i32),
@@ -242,6 +244,10 @@ pub trait View {
     fn press(&mut self, _x: f32, _y: f32, _m: Mods, _clicks: u32) {}
     fn drag(&mut self, _x: f32, _y: f32) {}
     fn release(&mut self) {}
+    /// The mouse was pressed and let go at the same place.
+    fn click(&mut self) -> Option<Cmd> {
+        None
+    }
     fn wheel(&mut self, _x: f32, _y: f32, _dx: f32, _dy: f32, _m: Mods, _s: &Settings) -> Option<Cmd> {
         None
     }
@@ -263,6 +269,20 @@ pub trait View {
     fn moves(&self) -> Option<f64> {
         None
     }
+    /// Keys write into it. They come here before they do anything else.
+    fn edits(&self) -> bool {
+        false
+    }
+    /// Something was changed that is not in the file yet.
+    fn unsaved(&self) -> bool {
+        false
+    }
+    /// Writes what was changed into the file, or into another one. What it says is for the person.
+    fn save(&mut self, _to: Option<&std::path::Path>) -> Result<&'static str, String> {
+        Ok("Saved")
+    }
+    /// What was changed does not matter any more.
+    fn forget(&mut self) {}
     /// Where it stands, for when the file is opened again.
     fn spot(&self) -> Option<(f64, f64)> {
         None

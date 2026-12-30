@@ -584,6 +584,9 @@ impl View for PictureView {
 
     fn menu(&self) -> Vec<Item> {
         let mut m = vec![
+            item(icons::FIT, "Whole picture", "Ctrl+0", Cmd::Fit),
+            item(' ', "Real size", "Ctrl+1", Cmd::ZoomTo(1.0)),
+            line(),
             item(icons::ROTATE, "Turn right", "R", Cmd::Turn(1)),
             item(' ', "Turn left", "Shift+R", Cmd::Turn(-1)),
             item(icons::FLIP, "Mirror", "M", Cmd::Flip),
