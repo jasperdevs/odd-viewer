@@ -34,7 +34,7 @@
 
 ### Performance
 
-- OddViewer takes about 55 MB on the drive after Setup, and not 201. It opens files as quickly as before
+- OddViewer takes about 30 MB on the drive after Setup, and not 201. It opens files as quickly as before
 - OddViewer starts in about 45 ms, and not in 215
 - A video moves about 270 ms after you open it, and not after 460. Only the very first one takes longer
 - Nothing fades or slides any more, so everything is there at once. The buttons go the moment the mouse leaves. A setting brings the animations back
@@ -49,6 +49,7 @@
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go
 - The back button of the mouse leaves a folder or an archive
+- Recordings from TV (.ts) and bare H.264 and H.265 files no longer stay black
 - Numbers such as 1,000 and $5 stand at the right in a CSV table
 - A file in an archive without a date no longer says 1969
 - Setup makes OddViewer one of the apps Windows offers for your files

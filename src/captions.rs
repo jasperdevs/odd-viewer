@@ -716,7 +716,7 @@ impl Sound {
                 // Holes in the sound become silence, also one at the start, or all after them would come too early.
                 ("af", &format!("lavfi=[aresample=16000:async=1:min_hard_comp=0.05{first}]")),
                 ("hr-seek", "yes"),
-                ("start", &format!("{from:.3}")),
+                ("start", &if from > 0.0 { format!("{from:.3}") } else { "none".into() }),
                 ("end", &until.map_or("none".into(), |t| format!("{t:.3}"))),
                 ("demuxer-max-bytes", "50MiB"),
                 ("demuxer-max-back-bytes", "0"),

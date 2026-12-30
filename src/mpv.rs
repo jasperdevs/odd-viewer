@@ -251,7 +251,9 @@ impl Player {
         // The long way of writing a path also takes those over 260 letters.
         let p = path.to_string_lossy();
         self.set("pause", false);
-        self.tell(&["loadfile", &p, "replace", "-1", &format!("start={start:.3},title=")]);
+        // Even to go to 0 is a jump, and in a recording from TV it can go past the only whole picture.
+        let start = if start > 0.0 { format!("{start:.3}") } else { "none".into() };
+        self.tell(&["loadfile", &p, "replace", "-1", &format!("start={start},title=")]);
         number
     }
 

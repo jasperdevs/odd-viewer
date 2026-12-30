@@ -12,10 +12,11 @@ under these licenses. All of them may be used in a program under the GPL 3. Setu
 | [PDFium](https://pdfium.googlesource.com/pdfium/) 162.0.8230, as `pdfium.dll` | PDFs | BSD-3-Clause and Apache-2.0 | The PDFium Authors |
 | [Velopack](https://github.com/velopack/velopack) 0.0.1298 | Setup and updates | MIT | Velopack Ltd. |
 
-Both libraries are used as they are, and you can put your own build in their place.
+You can put your own build of both libraries in their place.
 
-- `libmpv-2.dll` is the LGPL build of December 29, 2026 by [zhongfly/mpv-winbuild](https://github.com/zhongfly/mpv-winbuild).
-  That page has the scripts that build it and the exact sources.
+- `libmpv-2.dll` is built by [scripts/mpv/Dockerfile](scripts/mpv/Dockerfile), with only what OddViewer needs. That file
+  names the exact sources of mpv, FFmpeg, and all that is inside: dav1d, FreeType, FriBidi, HarfBuzz, libass, Little CMS,
+  uchardet, win-iconv, libopenmpt, SPIRV-Cross, shaderc, libplacebo, zimg, and zlib. Their licenses are in `LICENSES.txt`.
 - `pdfium.dll` is from [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries), version 162.0.8230.
 
 ## Fetched only when you ask for captions
