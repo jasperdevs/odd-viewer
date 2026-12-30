@@ -36,11 +36,13 @@ pub fn run() -> Option<i32> {
     }
     let paths: Vec<PathBuf> = first.into_iter().chain(args).filter(|p| !p.is_empty()).map(PathBuf::from).collect();
     if test.is_none()
-        && crate::settings::Settings::load().yes("one-window")
         && let [p] = &paths[..]
-        && crate::app::hand_over(p)
     {
-        return None;
+        let s = crate::settings::Settings::load();
+        let tab = || s.yes("tabs") && crate::tabs::is_paper(crate::files::kind(p)) && crate::app::hand_over(p, true);
+        if tab() || s.yes("one-window") && crate::app::hand_over(p, false) {
+            return None;
+        }
     }
     crate::app::run(paths, test, settings, started).err().map(|_| 1)
 }

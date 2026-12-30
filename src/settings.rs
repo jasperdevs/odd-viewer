@@ -14,6 +14,7 @@ pub const ALL: &[(&str, &str, &[&str])] = &[
     ("click-away", "yes", &["yes", "no"]),
     ("on-top", "yes", &["yes", "no"]),
     ("one-window", "no", &["yes", "no"]),
+    ("tabs", "yes", &["yes", "no"]),
     ("around", "yes", &["yes", "no"]),
     ("ask-delete", "no", &["yes", "no"]),
     ("zoom", "fit", &["fit", "actual"]),

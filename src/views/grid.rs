@@ -33,11 +33,81 @@ pub struct GridView {
     at: usize,
     search: Arc<AtomicU64>,
     look: bool,
+    /// The column it is sorted by, and whether the largest comes first.
+    sort: Option<(usize, bool)>,
+    /// Which row of the sheet stands where. Without it they stand as in the file.
+    order: Option<Arc<Vec<u32>>>,
+    sorting: Arc<AtomicU64>,
     /// The file is text, so it can be changed.
     pub writes: bool,
 }
 
 const PAD: f32 = 10.0;
+const MOST_SORTED: usize = 3_000_000;
+
+/// What people write as a number, also 1,000 and $5 and 20%.
+fn number(cell: &str) -> Option<f64> {
+    let s = cell.trim().trim_start_matches(['$', '€', '£']).trim_end_matches('%');
+    let n = if s.contains(',') { s.replace(',', "").parse() } else { s.parse::<f64>() };
+    n.ok().filter(|n| n.is_finite())
+}
+
+/// So that a9 comes before a10: every number in it gets the same length.
+fn by_number(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut digits = String::new();
+    for c in s.chars().map(Some).chain([None]) {
+        match c {
+            Some(d) if d.is_ascii_digit() => digits.push(d),
+            _ => {
+                if !digits.is_empty() {
+                    out += &format!("{digits:0>12}");
+                    digits.clear();
+                }
+                out.extend(c);
+            }
+        }
+    }
+    out
+}
+
+/// The rows in the order of one column. Numbers come before words, and what is empty comes last either way.
+fn order_of(s: &Sheet, first: usize, c: usize, down: bool) -> Vec<u32> {
+    use std::cmp::Ordering::*;
+    enum Key {
+        Number(f64),
+        Words(String),
+        Empty,
+    }
+    let key = |i: usize| {
+        let cell = s.row(i).into_iter().nth(c).unwrap_or_default();
+        let cell = cell.trim();
+        match number(cell) {
+            _ if cell.is_empty() => Key::Empty,
+            Some(n) => Key::Number(n),
+            _ => Key::Words(by_number(&cell.to_lowercase())),
+        }
+    };
+    let mut all: Vec<(Key, u32)> = (first..s.height()).map(|i| (key(i), i as u32)).collect();
+    // A sheet from Excel does not say that its first row has the names. It has them when only words are in it.
+    let names = first == 0 && all.len() > 1 && {
+        let words = s.row(0);
+        words.iter().any(|w| !w.is_empty()) && words.iter().all(|w| w.trim().parse::<f64>().is_err())
+    };
+    all[names as usize..].sort_by(|a, b| {
+        let by = match (&a.0, &b.0) {
+            (Key::Empty, Key::Empty) => Equal,
+            (Key::Empty, _) => return Greater,
+            (_, Key::Empty) => return Less,
+            (Key::Number(a), Key::Number(b)) => a.total_cmp(b),
+            (Key::Number(_), _) => Less,
+            (_, Key::Number(_)) => Greater,
+            (Key::Words(a), Key::Words(b)) => a.cmp(b),
+        };
+        if down { by.reverse() } else { by }
+    });
+    all.into_iter().map(|a| a.1).collect()
+}
 
 impl GridView {
     pub fn new(sheets: Vec<(String, Sheet)>) -> GridView {
@@ -63,6 +133,9 @@ impl GridView {
             at: 0,
             search: Default::default(),
             look: false,
+            sort: None,
+            order: None,
+            sorting: Default::default(),
             writes: false,
         }
     }
@@ -73,6 +146,51 @@ impl GridView {
 
     fn first(&self) -> usize {
         self.sheet().has_head() as usize
+    }
+
+    /// The row of the sheet that is seen at this place.
+    fn real(&self, i: usize) -> usize {
+        match &self.order {
+            Some(o) if i >= self.first() => o.get(i - self.first()).map_or(i, |r| *r as usize),
+            _ => i,
+        }
+    }
+
+    /// The smallest first, then the largest first, then as in the file.
+    fn sort_by(&mut self, c: usize) {
+        let next = match self.sort {
+            Some((b, false)) if b == c => Some((c, true)),
+            Some((b, true)) if b == c => None,
+            _ => Some((c, false)),
+        };
+        if next.is_some() && self.many() > MOST_SORTED {
+            return crate::app::post(|a| a.say("This table is too long to sort"));
+        }
+        let turn = self.sorting.fetch_add(1, Ordering::SeqCst) + 1;
+        let Some((c, down)) = next else {
+            (self.sort, self.order) = (None, None);
+            return self.sorted();
+        };
+        let (sheets, now, first) = (self.sheets.clone(), self.now, self.first());
+        std::thread::spawn(move || {
+            let order = Arc::new(order_of(&sheets[now].1, first, c, down));
+            crate::app::post(move |a| {
+                if let Some(g) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<GridView>())
+                    && g.sorting.load(Ordering::SeqCst) == turn
+                    && g.now == now
+                {
+                    (g.sort, g.order) = (Some((c, down)), Some(order));
+                    g.sorted();
+                }
+            });
+        });
+    }
+
+    fn sorted(&mut self) {
+        (self.cell, self.top, self.rest) = (None, 0.0, 0.0);
+        if self.finding {
+            self.find();
+        }
     }
 
     fn many(&self) -> usize {
@@ -113,6 +231,7 @@ impl GridView {
         }
         // A large table takes a while. It is looked through beside, and the newest search is the only one that counts.
         let (sheets, now, search) = (self.sheets.clone(), self.now, self.search.clone());
+        let (order, first) = (self.order.clone(), self.first());
         std::thread::spawn(move || {
             let s = &sheets[now].1;
             let mut found = vec![];
@@ -120,8 +239,13 @@ impl GridView {
                 if i % 1000 == 0 && search.load(Ordering::SeqCst) != turn {
                     return;
                 }
+                let real = order.as_ref().filter(|_| i >= first).map_or(i, |o| o[i - first] as usize);
                 found.extend(
-                    s.row(i).iter().enumerate().filter(|(_, c)| c.to_lowercase().contains(&what)).map(|(c, _)| (i, c)),
+                    s.row(real)
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| c.to_lowercase().contains(&what))
+                        .map(|(c, _)| (i, c)),
                 );
                 if found.len() > 100_000 {
                     break;
@@ -229,7 +353,8 @@ impl View for GridView {
             if y > a.bottom() {
                 break;
             }
-            let row = self.sheet().row(i);
+            let real = self.real(i);
+            let row = self.sheet().row(real);
             if (i - first) % 2 == 1 {
                 st.pen.p.fill(
                     rect(a.x + self.side, y, (all - self.left).min(a.w - self.side), self.row),
@@ -248,13 +373,13 @@ impl View for GridView {
                 if self.finding && self.found.binary_search(&(i, *c)).is_ok() {
                     st.pen.p.fill(r, t.mark);
                 }
-                let number = self.sheet().is_number(i, *c).unwrap_or_else(|| cell.trim().parse::<f64>().is_ok());
+                let number = self.sheet().is_number(real, *c).unwrap_or_else(|| number(cell).is_some());
                 let line: String = cell.lines().next().unwrap_or("").chars().take(200).collect();
                 let align = if number { Align::Right } else { Align::Left };
                 st.pen.p.text(st.pen.g, &line, font, r.inset2(PAD, 0.0), align, t.text);
             }
             st.pen.p.fill(rect(a.x, y, self.side, self.row), t.page);
-            let n = (i + 1 - first).to_string();
+            let n = (real + 1 - first).to_string();
             st.pen.p.text(st.pen.g, &n, small, rect(a.x, y, self.side - 12.0, self.row), Align::Right, t.muted);
             y += self.row;
         }
@@ -262,9 +387,26 @@ impl View for GridView {
         // The names of the columns stay.
         st.pen.p.fill(rect(a.x, a.y, a.w, self.head), t.page);
         st.pen.p.clip(rect(a.x + self.side, a.y, a.w - self.side, self.head));
+        let mut clicked = None;
         let names = if first == 1 && self.sheet().height() > 0 { self.sheet().row(0) } else { vec![] };
         for (c, x, w) in &shown {
-            let r = rect(*x, a.y, *w, self.head).inset2(PAD, 0.0);
+            let whole = rect(*x, a.y, *w, self.head);
+            let key = id(("column", *c));
+            let name = names.get(*c).cloned().unwrap_or_else(|| letters(*c));
+            st.pen.ui.add(key, whole, Role::Button, &format!("Sort by {name}"));
+            if st.pen.ui.hot == key {
+                st.pen.p.round(whole.inset2(1.0, 2.0), 4.0, t.hover);
+            }
+            st.pen.ring(key, whole.inset(3.0), 4.0);
+            if st.pen.ui.was_clicked(key) {
+                clicked = Some(*c);
+            }
+            let mut r = whole.inset2(PAD, 0.0);
+            if let Some((_, down)) = self.sort.filter(|s| s.0 == *c) {
+                let icon = if down { icons::DOWN } else { icons::UP };
+                st.pen.p.icon(st.pen.g, icon, 9.0, rect(whole.right() - 18.0, a.y, 14.0, self.head), t.text);
+                r.w -= 10.0;
+            }
             match names.get(*c) {
                 Some(n) => st.pen.p.text(
                     st.pen.g,
@@ -278,6 +420,9 @@ impl View for GridView {
             }
         }
         st.pen.p.unclip();
+        if let Some(c) = clicked {
+            self.sort_by(c);
+        }
         st.pen.p.fill(rect(a.x, a.y + self.head - 1.0, a.w, 1.0), t.line.alpha(1.6));
 
         let page = rect(a.x, a.y + self.head, a.w, a.h - self.head);
@@ -423,7 +568,7 @@ impl View for GridView {
                 let Some((rows, cols)) = self.picked() else { return false };
                 let mut out = String::new();
                 for i in rows {
-                    let row = self.sheet().row(i);
+                    let row = self.sheet().row(self.real(i));
                     let part: Vec<&str> = cols.clone().map(|c| row.get(c).map_or("", |s| s.as_str())).collect();
                     out += &part.join("\t");
                     out += "\r\n";
@@ -448,6 +593,8 @@ impl View for GridView {
                 self.now = *i;
                 (self.top, self.rest, self.left, self.cell) = (0.0, 0.0, 0.0, None);
                 self.found.clear();
+                (self.sort, self.order) = (None, None);
+                self.sorting.fetch_add(1, Ordering::SeqCst);
             }
             Cmd::Zoom(z) => drop(s.set("text-size", &other_size(s, *z > 1.0))),
             Cmd::Fit => drop(s.set("text-size", "14")),
@@ -482,3 +629,18 @@ impl View for GridView {
 }
 
 unsafe impl Send for GridView {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sorts_numbers_as_numbers() {
+        let s = Sheet::from_text(b"a,b\n10,x\n9,\n,b\n\"1,000\",a\nword,a10\nword,a9\n".to_vec(), false);
+        assert_eq!(order_of(&s, 1, 0, false), [2, 1, 4, 5, 6, 3]);
+        assert_eq!(order_of(&s, 1, 0, true), [5, 6, 4, 1, 2, 3]);
+        assert_eq!(order_of(&s, 1, 1, false), [4, 6, 5, 3, 1, 2]);
+        // The names stay at the top.
+        assert_eq!(order_of(&s, 0, 0, true)[0], 0);
+    }
+}

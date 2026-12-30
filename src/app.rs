@@ -6,6 +6,7 @@ use crate::mpv::Player;
 use crate::picture::store::{State, Store};
 use crate::picture::{decode, store};
 use crate::settings::Settings;
+use crate::tabs::{self, TabCmd};
 use crate::theme::*;
 use crate::ui::*;
 use crate::view::*;
@@ -15,7 +16,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
@@ -127,9 +128,9 @@ impl Menu {
     }
 }
 
-type Then = Box<dyn FnOnce(&mut App)>;
+pub type Then = Box<dyn FnOnce(&mut App)>;
 
-struct Question {
+pub struct Question {
     title: String,
     text: String,
     button: &'static str,
@@ -141,11 +142,11 @@ struct Question {
 }
 
 /// Where you come back to: the list stands there as you left it.
-struct Before {
+pub struct Before {
     path: PathBuf,
     list: Vec<PathBuf>,
     kind: Kind,
-    view: Option<Box<dyn View>>,
+    pub view: Option<Box<dyn View>>,
 }
 
 pub struct App {
@@ -164,22 +165,28 @@ pub struct App {
     pub path: Option<PathBuf>,
     pub kind: Kind,
     /// Which wish to open something is the newest. What older ones still bring is thrown away.
-    turn: u64,
+    pub turn: u64,
     /// The file is still being read; what is on the screen is the one before.
     pub pending: Option<Instant>,
-    list: Vec<PathBuf>,
-    list_folder: Option<PathBuf>,
+    pub list: Vec<PathBuf>,
+    pub list_folder: Option<PathBuf>,
     direction: i32,
-    back: Vec<Before>,
+    pub back: Vec<Before>,
+    /// The other files that are open, and the place of this one between them.
+    pub tabs: Vec<crate::tabs::Tab>,
+    pub tab: usize,
+    pub tab_key: u64,
+    /// Tabs that were closed, the last one at the end.
+    pub closed: Vec<PathBuf>,
     /// The comic whose pages are shown.
-    book: Option<(PathBuf, Vec<PathBuf>)>,
+    pub book: Option<(PathBuf, Vec<PathBuf>)>,
     store: Arc<Store>,
     player: Option<Rc<Player>>,
     pub full: Full,
-    menu: Option<Menu>,
-    question: Option<Question>,
+    pub menu: Option<Menu>,
+    pub question: Option<Question>,
     /// What was about to happen when it asked whether to save.
-    leaving: Option<Then>,
+    pub leaving: Option<Then>,
     /// The first half of a letter that Windows sends in two.
     half: u16,
     note: Option<(String, Instant)>,
@@ -188,7 +195,7 @@ pub struct App {
     slides: Option<Instant>,
     last_mouse: Instant,
     last_paint: Instant,
-    dirty: bool,
+    pub dirty: bool,
     next: Option<Instant>,
     clicks: (Instant, i32, i32, u32),
     pub pressed: bool,
@@ -198,25 +205,25 @@ pub struct App {
     shown: bool,
     active: bool,
     awake: bool,
-    changed: Option<(PathBuf, std::time::SystemTime)>,
-    last_check: Instant,
+    pub changed: Option<(PathBuf, std::time::SystemTime)>,
+    pub last_check: Instant,
     pub test: Option<crate::testing::Test>,
     pub started: Instant,
     bad_paints: u32,
-    folder_changed: Option<std::time::SystemTime>,
+    pub folder_changed: Option<std::time::SystemTime>,
     /// Where the view stood before the same file is opened again.
-    spot: Option<(f64, f64)>,
+    pub spot: Option<(f64, f64)>,
     /// Where you read, while the same file is opened in another way. And what is done as soon as it is there.
-    here: Option<crate::view::Here>,
-    then: Option<Cmd>,
+    pub here: Option<crate::view::Here>,
+    pub then: Option<Cmd>,
     /// The text was opened from the finished page, and Esc leads back there.
-    from_page: bool,
+    pub from_page: bool,
     /// Another program was clicked. A moment later it is known which one.
     away: Option<Instant>,
     dragged: Option<Instant>,
     /// Since when the space bar is down on a video.
     space: Option<Instant>,
-    how: views::As,
+    pub how: views::As,
     /// The turn that the small picture inside a photo was shown for.
     quick_turn: u64,
     /// Small steps of a touchpad, until they are as much as one of a wheel.
@@ -264,13 +271,30 @@ fn ask_video_size(path: &Path) {
     });
 }
 
-/// Gives the file to a window that is already open.
-pub fn hand_over(path: &Path) -> bool {
+/// From where to where the title bar has something to click, in points of the window.
+pub static TITLE_FREE: (AtomicI32, AtomicI32) = (AtomicI32::new(0), AtomicI32::new(0));
+
+/// Gives the file to a window that is already open. As a tab only to one that shows something of that kind.
+pub fn hand_over(path: &Path, tab: bool) -> bool {
+    let mut last = None;
+    while let Ok(w) = unsafe { FindWindowExW(None, last, CLASS, None) } {
+        if give(w, path, tab) {
+            return true;
+        }
+        if !tab {
+            break;
+        }
+        last = Some(w);
+    }
+    false
+}
+
+fn give(w: HWND, path: &Path, tab: bool) -> bool {
     unsafe {
-        let Ok(w) = FindWindowW(CLASS, None) else { return false };
         let path = std::path::absolute(path).unwrap_or(path.to_owned());
         let wide: Vec<u16> = files::wide(&path).into_iter().filter(|c| *c != 0).collect();
-        let c = COPYDATASTRUCT { dwData: 1, cbData: wide.len() as u32 * 2, lpData: wide.as_ptr() as *mut _ };
+        let c =
+            COPYDATASTRUCT { dwData: 1 + tab as usize, cbData: wide.len() as u32 * 2, lpData: wide.as_ptr() as *mut _ };
         let mut pid = 0;
         GetWindowThreadProcessId(w, Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
@@ -384,6 +408,10 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             list_folder: None,
             direction: 1,
             back: vec![],
+            tabs: vec![],
+            tab: 0,
+            tab_key: 0,
+            closed: vec![],
             book: None,
             store,
             player: None,
@@ -511,6 +539,12 @@ fn room_of(kind: Option<Kind>) -> &'static str {
     }
 }
 
+fn in_folder_window() -> bool {
+    let mut b = [0u16; 32];
+    let n = unsafe { GetClassNameW(GetForegroundWindow(), &mut b) } as usize;
+    String::from_utf16_lossy(&b[..n]) == "CabinetWClass"
+}
+
 /// A button of the mouse is down, or was since the last time this was asked.
 fn clicked() -> bool {
     [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().fold(false, |c, b| c | unsafe { GetAsyncKeyState(b.0 as i32) != 0 })
@@ -565,7 +599,17 @@ extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         let full = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_THICKFRAME.0 == 0;
         match msg {
             WM_NCCALCSIZE if w.0 != 0 => return window::calc_size(hwnd, l, full),
-            WM_NCHITTEST => return window::hit(hwnd, l, full, 3, true),
+            WM_NCHITTEST => {
+                let r = window::hit(hwnd, l, full, 3, true);
+                if r.0 == HTCAPTION as isize {
+                    let mut p = POINT { x: l.0 as i16 as i32, y: 0 };
+                    let _ = ScreenToClient(hwnd, &mut p);
+                    if (TITLE_FREE.0.load(Ordering::Relaxed)..TITLE_FREE.1.load(Ordering::Relaxed)).contains(&p.x) {
+                        return LRESULT(HTCLIENT as isize);
+                    }
+                }
+                return r;
+            }
             WM_ERASEBKGND => return LRESULT(1),
             WM_GETMINMAXINFO => {
                 let s = window::scale(hwnd);
@@ -738,15 +782,26 @@ impl App {
                     let (x, y) = point(l);
                     let s = self.scale();
                     self.ui.moved(x as f32 / s, y as f32 / s);
+                    if let Some(i) = self.tab_at(x as f32 / s, y as f32 / s) {
+                        self.run(Cmd::Tab(TabCmd::To(i)));
+                    }
                     self.more(rect(x as f32 / s, y as f32 / s, 0.0, 0.0));
                     return done;
                 }
                 WM_MBUTTONDOWN => {
+                    let ((x, y), s) = (point(l), self.scale());
+                    if let Some(i) = self.tab_at(x as f32 / s, y as f32 / s) {
+                        self.run(Cmd::Tab(TabCmd::CloseAt(i)));
+                        return done;
+                    }
                     self.run(Cmd::FullScreen);
                     return done;
                 }
                 WM_XBUTTONUP => {
-                    self.run(Cmd::Step(if (w.0 >> 16) as u16 == 1 { -1 } else { 1 }));
+                    let back = (w.0 >> 16) as u16 == 1;
+                    // In a folder or an archive it leads out, like everywhere in Windows.
+                    let inside = !self.back.is_empty() || matches!(self.kind, Kind::Folder | Kind::Archive);
+                    self.run(if back && inside { Cmd::Back } else { Cmd::Step(if back { -1 } else { 1 }) });
                     return Some(LRESULT(1));
                 }
                 WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
@@ -806,8 +861,14 @@ impl App {
                 WM_COPYDATA => {
                     let c = &*(l.0 as *const COPYDATASTRUCT);
                     let b = std::slice::from_raw_parts(c.lpData as *const u16, c.cbData as usize / 2);
-                    self.back.clear();
-                    self.open(PathBuf::from(String::from_utf16_lossy(b)));
+                    let path = PathBuf::from(String::from_utf16_lossy(b));
+                    if c.dwData == 2 && (!self.takes_tabs() || self.question.is_some()) {
+                        return Some(LRESULT(0));
+                    }
+                    if !self.take_as_tabs(std::slice::from_ref(&path)) {
+                        self.back.clear();
+                        self.open(path);
+                    }
                     return Some(LRESULT(1));
                 }
                 WM_APPCOMMAND => {
@@ -835,12 +896,12 @@ impl App {
                     return done;
                 }
                 // Windows wants to shut down, and there is something nobody saved.
-                WM_QUERYENDSESSION if self.unsaved() => {
-                    self.keeps_open(|a| a.run(Cmd::Close));
+                WM_QUERYENDSESSION if self.any_unsaved() => {
+                    self.keeps_window();
                     return Some(LRESULT(0));
                 }
                 WM_CLOSE => {
-                    if self.keeps_open(|a| a.run(Cmd::Close)) {
+                    if self.keeps_window() {
                         return done;
                     }
                     self.leave_view();
@@ -889,7 +950,13 @@ impl App {
             GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut id));
             id == std::process::id() && !test
         };
-        let busy = self.unsaved() || self.question.is_some() || GETTING.lock().unwrap().is_some();
+        // The next file is often picked in a folder, and then it comes as a tab.
+        let picks = !test && self.takes_tabs() && in_folder_window();
+        let busy = !self.tabs.is_empty()
+            || picks
+            || self.unsaved()
+            || self.question.is_some()
+            || GETTING.lock().unwrap().is_some();
         let dragged = self.dragged.is_some_and(|d| d.elapsed().as_secs() < 2);
         if self.s.yes("click-away")
             && self.path.is_some()
@@ -1044,6 +1111,10 @@ impl App {
 
     pub fn open(&mut self, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
+        // Twice in one window, one would write over the other.
+        if let Some(i) = self.tab_of(&path) {
+            return self.go_to_other(i);
+        }
         if self.unsaved() {
             self.keeps_open(|a| a.open(path));
             return;
@@ -1184,7 +1255,7 @@ impl App {
     }
 
     /// The same file again, at the same place and in the same way.
-    fn reopen(&mut self) {
+    pub fn reopen(&mut self) {
         let Some(p) = self.path.clone() else { return };
         self.spot = self.view.as_ref().and_then(|v| v.spot());
         if self.how == views::As::Itself { self.open(p) } else { self.open_as(self.how) }
@@ -1264,7 +1335,25 @@ impl App {
         ((a.w * self.scale()).round() as u32, (a.h * self.scale()).round() as u32)
     }
 
+    /// What nobody reads in one go.
+    fn is_long_read(&self) -> bool {
+        let book = || {
+            let ending = self.path.as_deref().map(files::ends_with).unwrap_or_default();
+            matches!(ending.as_str(), "epub" | "mobi" | "azw" | "azw3" | "fb2")
+        };
+        self.how == views::As::Itself && (self.kind == Kind::Pdf || self.kind == Kind::Document && book())
+    }
+
     pub fn show(&mut self, mut v: Box<dyn View>) {
+        if self.spot.is_none()
+            && self.here.is_none()
+            && self.pending.is_some()
+            && self.s.yes("remember")
+            && self.is_long_read()
+        {
+            let at = self.path.as_deref().map_or(0.0, |p| self.s.place_of(p));
+            self.spot = (at > 0.0).then_some((at, 0.0));
+        }
         if let (Some(new), Some(old)) = (
             v.as_any().downcast_mut::<PictureView>(),
             self.view.as_mut().and_then(|o| o.as_any().downcast_mut::<PictureView>()),
@@ -1436,18 +1525,21 @@ impl App {
         self.open(self.list[to as usize].clone());
     }
 
-    fn dropped(&mut self, all: Vec<PathBuf>) {
+    pub fn dropped(&mut self, all: Vec<PathBuf>) {
         let Some(first) = all.first().cloned() else { return };
-        if self.unsaved() {
-            self.keeps_open(|a| a.dropped(all));
-            return;
-        }
         // A subtitle dropped on a video belongs to it.
         if let (Some(v), "srt" | "ass" | "ssa" | "vtt" | "sub") =
             (self.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()), files::ends_with(&first).as_str())
         {
             v.player.tell(&["sub-add", &first.to_string_lossy(), "select"]);
             return self.say("Subtitles added");
+        }
+        if self.take_as_tabs(&all) {
+            return self.come_forward();
+        }
+        if self.unsaved() {
+            self.keeps_open(|a| a.dropped(all));
+            return;
         }
         self.back.clear();
         let own = all.len() > 1;
@@ -1457,6 +1549,10 @@ impl App {
             self.list_folder = Some(PathBuf::from("*"));
             self.list = all;
         }
+        self.come_forward();
+    }
+
+    fn come_forward(&self) {
         if self.shown {
             unsafe {
                 let _ = SetForegroundWindow(self.hwnd);
@@ -1465,7 +1561,15 @@ impl App {
     }
 
     /// Before something else is shown: remember where a video was, and make it quiet.
-    fn leave_view(&mut self) {
+    pub fn leave_view(&mut self) {
+        if let (Some(p), true) = (self.path.clone(), self.s.yes("remember") && self.pending.is_none())
+            && self.is_long_read()
+            && let Some((at, _)) = self.view.as_ref().and_then(|v| v.spot())
+        {
+            // At the very beginning there is nothing to come back to.
+            let begun = at > if self.kind == Kind::Pdf { 300.0 } else { 5.0 };
+            self.s.set_place(&p, if begun { at } else { 0.0 });
+        }
         if let Some(v) = self.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()) {
             let place = v.place();
             let volume = v.player.now().volume.round().to_string();
@@ -1478,7 +1582,7 @@ impl App {
         }
     }
 
-    fn set_title(&self) {
+    pub fn set_title(&self) {
         let name = self.name();
         let t = if name.is_empty() { "OddViewer".to_string() } else { format!("{name} - OddViewer") };
         unsafe {
@@ -1688,6 +1792,10 @@ impl App {
             }
             return true;
         }
+        if k == VK_TAB && m.ctrl && !m.alt {
+            self.run(Cmd::Tab(TabCmd::Next(if m.shift { -1 } else { 1 })));
+            return true;
+        }
         if self.ui.in_field() && !matches!(k, VK_TAB | VK_ESCAPE | VK_F3 | VK_F11) && !m.alt {
             self.ui.typed.push(Typed::Key(key, m.shift, m.ctrl));
             // Letters come as letters. Only what does something is a key.
@@ -1734,7 +1842,7 @@ impl App {
                 } else if !self.back.is_empty() {
                     self.run(Cmd::Back);
                 } else {
-                    self.run(Cmd::Close);
+                    self.close_tab();
                 }
                 return true;
             }
@@ -1796,7 +1904,8 @@ impl App {
                 ('O', true) => Cmd::Open,
                 ('P', true) => Cmd::Print,
                 ('E', true) => Cmd::ShowInFolder,
-                ('W' | 'Q', true) => Cmd::Close,
+                ('W', true) => Cmd::Tab(TabCmd::Close),
+                ('Q', true) => Cmd::Close,
                 ('S', true) if m.shift => Cmd::SetText("save".into(), "as".into()),
                 ('H', true) => Cmd::Replace,
                 ('E', false) => Cmd::Edit,
@@ -1809,6 +1918,7 @@ impl App {
                 }
                 ('F', true) => Cmd::Find,
                 ('G', true) => Cmd::GoToPage,
+                ('T', true) if m.shift => Cmd::Tab(TabCmd::Reopen),
                 ('T', true) => Cmd::Pin,
                 ('0', true) | ('`', true) => Cmd::Fit,
                 ('1', true) => Cmd::ZoomTo(1.0),
@@ -1897,12 +2007,12 @@ impl App {
         });
     }
 
-    fn unsaved(&self) -> bool {
+    pub fn unsaved(&self) -> bool {
         self.view.as_ref().is_some_and(|v| v.unsaved())
     }
 
     /// Something was written and not saved. Then it asks first, and does `then` only after the answer.
-    fn keeps_open(&mut self, then: impl FnOnce(&mut App) + 'static) -> bool {
+    pub fn keeps_open(&mut self, then: impl FnOnce(&mut App) + 'static) -> bool {
         if !self.unsaved() {
             return false;
         }
@@ -2048,6 +2158,7 @@ impl App {
                 }
             }
             Cmd::Step(d) => self.step(d),
+            Cmd::Tab(c) => self.tab_cmd(c),
             Cmd::First | Cmd::Last => {
                 let p = if c == Cmd::First { self.list.first() } else { self.list.last() };
                 if let Some(p) = p.cloned().filter(|p| Some(p) != self.path.as_ref()) {
@@ -2246,7 +2357,13 @@ impl App {
                     a.list.retain(|q| *q != p);
                     a.store.forget(&p);
                     a.say(if for_good { "Deleted for good" } else { "Moved to the Recycle Bin" });
-                    if a.turn == turn {
+                    a.forget_tab(&p);
+                    if a.turn == turn && !a.tabs.is_empty() {
+                        if let Some(v) = &mut a.view {
+                            v.forget();
+                        }
+                        a.close_tab();
+                    } else if a.turn == turn {
                         match after {
                             Some(q) => a.open(q),
                             None => {
@@ -2293,6 +2410,13 @@ impl App {
             }
             m.push(item(icons::DELETE, "Delete", "Del", Cmd::Delete));
             m.push(line());
+            if !self.tabs.is_empty() {
+                m.push(item(icons::CLOSE, "Close tab", "Ctrl+W", Cmd::Tab(TabCmd::Close)));
+                m.push(item(' ', "Close other tabs", "", Cmd::Tab(TabCmd::Others)));
+            }
+            if !self.closed.is_empty() {
+                m.push(item(icons::RESET, "Reopen closed tab", "Ctrl+Shift+T", Cmd::Tab(TabCmd::Reopen)));
+            }
             let full = self.full.on.get();
             m.push(Item { on: full, ..item(icons::FULL, "Full screen", "F", Cmd::FullScreen) });
             m.push(Item { on: self.info, ..item(icons::INFO, "Details", "I", Cmd::Info) });
@@ -2437,7 +2561,7 @@ impl App {
         }
         let Ok(g) = Gfx::new(true).or_else(|_| Gfx::new(false)) else { return };
         // Without one there is nothing to see. But what was written is not thrown away.
-        if self.move_to(g).is_err() && !self.unsaved() {
+        if self.move_to(g).is_err() && !self.any_unsaved() {
             std::process::exit(1);
         }
         if video && self.view.is_none() {
@@ -2452,7 +2576,11 @@ impl App {
         let new = Surface::new(&g, self.hwnd, self.size.0, self.size.1, !self.surf().top)?;
         let from = self.surf().dc.clone();
         let carry = |b: &windows::Win32::Graphics::Direct2D::ID2D1Bitmap1| carry(&from, &new.dc, b);
-        for v in self.view.iter_mut().chain(self.back.iter_mut().filter_map(|b| b.view.as_mut())) {
+        let tabs = self
+            .tabs
+            .iter_mut()
+            .flat_map(|t| t.view.iter_mut().chain(t.back.iter_mut().filter_map(|b| b.view.as_mut())));
+        for v in self.view.iter_mut().chain(self.back.iter_mut().filter_map(|b| b.view.as_mut())).chain(tabs) {
             v.renew(&carry);
         }
         if let Some((s, g, _)) = self.old.take() {
@@ -2530,6 +2658,8 @@ impl App {
             || self.ui.active != 0;
         let bar = self.ui.fade(id("the bar"), want as u8 as f32, if want { 100.0 } else { 250.0 });
         let t = self.t.clone();
+        let labels = if self.takes_tabs() { self.labels() } else { vec![] };
+        let tab = self.tab;
         let title = if self.path.is_some() { self.name() } else { "OddViewer".to_string() };
         let mut st = Stage {
             pen: Pen { g: &self.g, p, ui: &mut self.ui, t: &t },
@@ -2574,25 +2704,41 @@ impl App {
                 pen.p.shade(rect(0.0, 0.0, whole.w, 72.0), 0.6);
             }
         }
+        tabs::keep_free(0.0, 0.0, s);
         if !self.full.on.get() {
             let t = pen.t;
             title_buttons(&mut pen, self.hwnd, whole.w, 3, self.active);
+            let several = labels.len() > 1;
             let x = 12.0;
             let name = title;
             let room = whole.w - 3.0 * BUTTON - 24.0;
             let count = match self.path.as_ref().and_then(|p| self.list.iter().position(|q| q == p)) {
-                Some(i) if self.list.len() > 1 => {
+                Some(i) if self.list.len() > 1 && !several => {
                     format!("{} of {}", files::number_words(i as u64 + 1), files::number_words(self.list.len() as u64))
                 }
                 _ => String::new(),
             };
-            let count = if self.view.as_ref().is_some_and(|v| v.unsaved()) { "Not saved".to_string() } else { count };
+            let count = if !several && self.view.as_ref().is_some_and(|v| v.unsaved()) {
+                "Not saved".to_string()
+            } else {
+                count
+            };
             let cw = if count.is_empty() { 0.0 } else { pen.g.width(&count, SMALL) + 12.0 };
             let nw = pen.g.width(&name, SMALL).ceil().min((room - cw).max(40.0));
             let ink = if self.active { t.text } else { t.muted };
-            pen.p.text(pen.g, &name, SMALL, rect(x, 0.0, nw + 1.0, TITLE_BAR), Align::Left, ink);
-            if cw > 0.0 && room > nw + cw {
-                pen.p.text(pen.g, &count, SMALL, rect(x + nw + 12.0, 0.0, cw, TITLE_BAR), Align::Left, t.quiet);
+            let mut end = x + nw;
+            if several {
+                end = tabs::draw(&mut pen, &labels, tab, whole.w, self.active, cmds);
+            } else {
+                pen.p.text(pen.g, &name, SMALL, rect(x, 0.0, nw + 1.0, TITLE_BAR), Align::Left, ink);
+            }
+            if !labels.is_empty() && whole.w - 3.0 * BUTTON - end > 40.0 {
+                let from = if several { 0.0 } else { end + 6.0 };
+                end = tabs::plus(&mut pen, end + 6.0, cmds);
+                tabs::keep_free(from, end, s);
+            }
+            if cw > 0.0 && whole.w - 3.0 * BUTTON - 12.0 > end + cw {
+                pen.p.text(pen.g, &count, SMALL, rect(end + 12.0, 0.0, cw, TITLE_BAR), Align::Left, t.quiet);
             }
         }
         pen.p.opacity.set(1.0);

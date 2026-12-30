@@ -24,6 +24,10 @@
 - On a graphics card with 4 GB or more, a larger speech model writes lyrics and captions. It hears quiet singing much better, and is fetched once, 574 MB
 - Hold Space or the mouse on a video, and it plays twice as fast until you let go. The sign for it goes at the same moment
 - Ctrl and the wheel zoom into a video where the mouse is
+- Tabs for text, documents, tables, and PDFs. The next file you open joins the window, and Ctrl+Tab goes through them. Ctrl+Shift+T brings a closed one back. A setting turns tabs off
+- Click the name of a column to sort a table by it, once more for the other way round, and a third time for the order of the file
+- Take everything out of an archive with Extract. It goes into a new folder beside it, and nothing is written over
+- PDFs and books open where you stopped reading
 - Text can be as large as 48
 - MIDI files play, with the instruments of Windows
 - Many more kinds of files: old Word and PowerPoint, web pages, Kindle and FB2 books, Outlook mail, contacts, calendars, databases, Parquet tables, DXF drawings, programs, shortcuts, and more
@@ -43,6 +47,8 @@
 - A thin line at the edges of the window
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go
+- The back button of the mouse leaves a folder or an archive
+- Numbers such as 1,000 and $5 stand at the right in a CSV table
 - A file in an archive without a date no longer says 1969
 - Setup makes OddViewer one of the apps Windows offers for your files
 

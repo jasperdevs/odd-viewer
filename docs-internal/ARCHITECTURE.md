@@ -5,6 +5,7 @@ One program, one window, no web page inside. `src/main.rs` starts the window and
 | Part | What it does |
 |---|---|
 | `app.rs` | One window with one file. It never does anything slow itself |
+| `tabs.rs` | The other files in the window, and the tabs in the title bar |
 | `gfx.rs` | The graphics card: one device for all windows |
 | `ui.rs`, `theme.rs` | Buttons, fields, and colors. Drawn anew each time, only when something changed |
 | `view.rs`, `views/` | One file for each kind of thing that can be shown |

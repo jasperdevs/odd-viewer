@@ -20,6 +20,7 @@ mod preview;
 mod register;
 mod settings;
 mod table;
+mod tabs;
 pub mod tags;
 pub mod terminal;
 mod testing;

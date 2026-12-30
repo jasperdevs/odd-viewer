@@ -36,7 +36,8 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | | In the terminal |
 |---|---|---|
 | One window | A file you open takes the place of the one before. | `one-window` |
-| Close when you click away | A click outside closes the window. Not in full screen, or when something is not saved. | `click-away` |
+| Tabs | Text, documents, tables, and PDFs share one window. | `tabs` |
+| Close when you click away | A click outside closes the window. Not in full screen, with several tabs, or when something is not saved. | `click-away` |
 | Stay on top | The window lies over all others, but not when it fills the screen. | `on-top` |
 | Look | Light, dark, or the same as Windows. | `theme` |
 | Animations | Buttons and menus fade in and out. Without it, all is there at once. | `animations` |
@@ -52,7 +53,7 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | Sharp points | Small pictures stay sharp when they are made very large. | `sharp` |
 | Checkers | Show where a picture is see-through. | `checkers` |
 | Time for each picture | Press S or F5 to start. | `slide-seconds` |
-| Go on where you stopped | Long videos start where you left them. | `remember` |
+| Go on where you stopped | Long videos, PDFs, and books open where you left them. | `remember` |
 | Loop | Start again at the end. | `repeat` |
 | Subtitles | Show them when a video has some. | `subtitles` |
 | Lyrics | Songs open with their words. | `lyrics` |
@@ -108,6 +109,8 @@ Of programs (exe dll sys and others) and installers (msi) it says what they are 
 | | |
 |---|---|
 | Write in a finished page, and back | E, Esc |
+| Next and previous tab | Ctrl+Tab, Ctrl+Shift+Tab |
+| Close a tab, and bring it back | Ctrl+W, Ctrl+Shift+T |
 | Next and previous file | Ctrl+Page Down, Ctrl+Page Up |
 | Save, save as | Ctrl+S, Ctrl+Shift+S |
 | Undo, redo | Ctrl+Z, Ctrl+Y |

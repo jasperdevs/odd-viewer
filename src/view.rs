@@ -65,6 +65,9 @@ pub enum Cmd {
     More(Rect),
     Say(String),
     SetText(String, String),
+    Tab(crate::tabs::TabCmd),
+    /// Everything in an archive, into a folder beside it.
+    Extract,
     Nothing,
 }
 

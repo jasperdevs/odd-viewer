@@ -111,6 +111,7 @@ Names and what they can be:
   click-away    yes, no
   on-top        yes, no
   one-window    yes, no
+  tabs          yes, no
   around        yes, no
   ask-delete    yes, no
   zoom          fit, actual

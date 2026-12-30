@@ -215,6 +215,146 @@ pub fn take(path: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
     Ok(out)
 }
 
+/// Takes everything out into a new folder beside the archive, and says where that is.
+pub fn extract(path: &Path) -> Result<PathBuf, String> {
+    let all = list(path)?;
+    let size = all.iter().fold(0u64, |a, e| a.saturating_add(e.size));
+    let beside = path.parent().ok_or("It has no folder.")?;
+    if room(beside).is_some_and(|r| size > r) {
+        return Err("There is not enough room on the drive.".into());
+    }
+    // One folder in it that has everything needs no other one around it.
+    let top = all.first().and_then(|e| e.name.split('/').next()).unwrap_or_default().to_string();
+    let inside = |e: &Entry| e.name.strip_prefix(&top).is_some_and(|r| r.starts_with('/') || r.is_empty() && e.folder);
+    let one = !top.is_empty() && all.iter().all(inside);
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    let name = if one { top.clone() } else { name.strip_suffix(".tar").unwrap_or(&name).to_string() };
+    let name = safe(&name);
+    let mut to = beside.join(&name);
+    for i in 2.. {
+        // Never into a folder that is there already.
+        match std::fs::create_dir(&to) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && i < 1000 => {
+                to = beside.join(format!("{} ({i})", name.display()));
+            }
+            Err(_) => return Err("Nothing can be written into this folder.".into()),
+        }
+    }
+    let done = extract_to(path, &to, if one { &top } else { "" });
+    if done.is_err() {
+        // It was made a moment ago, and only has what came out of the archive.
+        let _ = std::fs::remove_dir_all(&to);
+    }
+    done.map(|_| to)
+}
+
+fn extract_to(path: &Path, to: &Path, top: &str) -> Result<(), String> {
+    let trouble = |e: std::io::Error| match e.raw_os_error() {
+        Some(112) => "There is not enough room on the drive.".to_string(),
+        _ => "It is damaged, or it has a password.".to_string(),
+    };
+    // Windows warns about files from the internet, and also about what was in them.
+    let mark = std::fs::read(format!("{}:Zone.Identifier", path.display())).ok();
+    let sign = |p: &Path| {
+        if let Some(m) = &mark {
+            let _ = std::fs::write(format!("{}:Zone.Identifier", p.display()), m);
+        }
+    };
+    if let Some(mut z) = open_zip(path).filter(|_| is_zip(path)) {
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).map_err(|_| "It is damaged, or it has a password.")?;
+            let name = f.name().unwrap_or_default().replace('\\', "/");
+            let name = name.trim_matches('/');
+            let name = name.strip_prefix(top).unwrap_or(name).trim_matches('/');
+            if name.is_empty() {
+                continue;
+            }
+            let p = to.join(safe(name));
+            if f.is_dir() {
+                std::fs::create_dir_all(&p).map_err(trouble)?;
+                continue;
+            }
+            std::fs::create_dir_all(p.parent().unwrap()).map_err(trouble)?;
+            let size = f.size();
+            let when = f.last_modified();
+            let mut out = File::create(&p).map_err(trouble)?;
+            std::io::copy(&mut (&mut f).take(size), &mut out).map_err(trouble)?;
+            drop(out);
+            sign(&p);
+            if let Some(t) = when.and_then(local_time)
+                && let Ok(f) = File::options().write(true).open(&p)
+            {
+                let _ = f.set_modified(t);
+            }
+        }
+        return Ok(());
+    }
+    // It refuses names that lead out of the folder by itself.
+    let mut c = tar();
+    c.arg("-xf").arg(path).arg("-C").arg(to);
+    if !top.is_empty() {
+        c.args(["--strip-components", "1"]);
+    }
+    let good = c.status().is_ok_and(|s| s.success());
+    let empty = || std::fs::read_dir(to).is_ok_and(|mut d| d.next().is_none());
+    if !good && empty() {
+        // One file that is only packed.
+        let names: Vec<String> = list(path)?.into_iter().map(|e| e.name).collect();
+        let [name] = &names[..] else { return Err("It is damaged, or it has a password.".into()) };
+        let from = take(path, &names)?.remove(0);
+        std::fs::copy(from, to.join(safe(name))).map_err(trouble)?;
+    } else if !good {
+        return Err("It is damaged, or it has a password.".into());
+    }
+    if mark.is_some() {
+        let mut left = vec![to.to_owned()];
+        while let Some(d) = left.pop() {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                match e.file_type() {
+                    Ok(t) if t.is_dir() => left.push(e.path()),
+                    Ok(t) if t.is_file() => sign(&e.path()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A ZIP has the time of the clock on the wall.
+fn local_time(d: zip::DateTime) -> Option<std::time::SystemTime> {
+    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
+    let wall = SYSTEMTIME {
+        wYear: d.year(),
+        wMonth: d.month() as u16,
+        wDay: d.day() as u16,
+        wHour: d.hour() as u16,
+        wMinute: d.minute() as u16,
+        wSecond: d.second() as u16,
+        ..Default::default()
+    };
+    let (mut world, mut t) = (SYSTEMTIME::default(), FILETIME::default());
+    unsafe {
+        TzSpecificLocalTimeToSystemTime(None, &wall, &mut world).ok()?;
+        SystemTimeToFileTime(&world, &mut t).ok()?;
+    }
+    // In tenths of a millionth of a second since 1601.
+    let n = (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
+    let since = n.checked_sub(116_444_736_000_000_000)?;
+    Some(std::time::UNIX_EPOCH + std::time::Duration::from_micros(since / 10))
+}
+
+/// How many bytes still fit on the drive.
+fn room(folder: &Path) -> Option<u64> {
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let w = crate::files::wide(folder);
+    let mut free = 0;
+    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None).ok()? };
+    Some(free)
+}
+
 /// The pages of a comic, in the order you read them.
 pub fn pages(path: &Path) -> Result<Vec<PathBuf>, String> {
     let all = list(path)?;
@@ -255,6 +395,44 @@ mod tests {
         assert_eq!(safe("C:\\a\\b"), PathBuf::from("C_/a/b"));
         assert_eq!(safe("a/con.txt"), PathBuf::from("a/_con.txt"));
         assert_eq!(safe(".."), PathBuf::from("file"));
+    }
+
+    #[test]
+    fn takes_all_out() {
+        let dir = std::env::temp_dir().join(format!("oddviewer-extract-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, files: &[(&str, &str)]| {
+            let mut z = zip::ZipWriter::new(File::create(dir.join(name)).unwrap());
+            for (n, t) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(t.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+            dir.join(name)
+        };
+        let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
+        let a = make("a.zip", &[("x.txt", "x"), ("in/y.txt", "y"), ("../../out.txt", "z")]);
+        assert_eq!(extract(&a).unwrap(), dir.join("a"));
+        assert_eq!((read(dir.join("a/x.txt")), read(dir.join("a/in/y.txt"))), ("x".into(), "y".into()));
+        assert!(dir.join("a/out.txt").exists() && !dir.join("../out.txt").exists());
+        // A second time beside the first one, and nothing is written over.
+        std::fs::write(dir.join("a/x.txt"), "mine").unwrap();
+        assert_eq!(extract(&a).unwrap(), dir.join("a (2)"));
+        assert_eq!(read(dir.join("a/x.txt")), "mine");
+        // One folder with everything is not put into another one. And the mark of the internet stays.
+        let b = make("b.zip", &[("top/x.txt", "x"), ("top/in/y.txt", "y")]);
+        std::fs::write(format!("{}:Zone.Identifier", b.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        assert_eq!(extract(&b).unwrap(), dir.join("top"));
+        assert_eq!(read(dir.join("top/in/y.txt")), "y");
+        assert!(read(format!("{}:Zone.Identifier", dir.join("top/x.txt").display()).into()).contains("ZoneId=3"));
+        // With the program of Windows
+        let made = tar().current_dir(&dir).args(["-czf", "c.tar.gz", "top"]).status().unwrap();
+        assert!(made.success());
+        assert_eq!(extract(&dir.join("c.tar.gz")).unwrap(), dir.join("top (2)"));
+        assert_eq!(read(dir.join("top (2)/in/y.txt")), "y");
+        std::fs::write(dir.join("d.zip"), b"PK\x03\x04 nothing").unwrap();
+        assert!(extract(&dir.join("d.zip")).is_err() && !dir.join("d").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -148,7 +148,7 @@ impl ListView {
             self.fill();
         } else if self.busy.is_none() {
             let (path, name) = (self.path.clone(), l.full.clone());
-            self.busy = Some(l.name.clone());
+            self.busy = Some(format!("Opening {}", l.name));
             std::thread::spawn(move || {
                 let r =
                     std::panic::catch_unwind(|| archive::take(&path, &[name])).unwrap_or(Err("It is damaged.".into()));
@@ -165,6 +165,33 @@ impl ListView {
                 });
             });
         }
+    }
+
+    fn extract(&mut self) {
+        if self.all.is_none() || self.busy.is_some() {
+            return;
+        }
+        self.busy = Some("Extracting...".into());
+        let path = self.path.clone();
+        std::thread::spawn(move || {
+            let r = std::panic::catch_unwind(|| archive::extract(&path)).unwrap_or(Err("It is damaged.".into()));
+            crate::app::post(move |a| {
+                if let Some(v) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<ListView>())
+                    && v.path == path
+                {
+                    v.busy = None;
+                }
+                match r {
+                    Ok(to) => {
+                        a.say(&format!("Extracted to {}", to.file_name().unwrap_or_default().to_string_lossy()));
+                        if a.test.is_none() {
+                            std::thread::spawn(move || files::show_in_folder(&to));
+                        }
+                    }
+                    Err(why) => a.say(&why),
+                }
+            });
+        });
     }
 
     fn out(&mut self) -> bool {
@@ -317,12 +344,11 @@ impl View for ListView {
         if open {
             self.enter();
         }
-        if let Some(n) = &self.busy {
-            let words = format!("Opening {n}");
-            let bw = (st.pen.g.width(&words, TEXT) + 32.0).min(w);
+        if let Some(words) = &self.busy {
+            let bw = (st.pen.g.width(words, TEXT) + 32.0).min(w);
             let r = rect((a.x + (a.w - bw) / 2.0).round(), a.bottom() - 108.0, bw, 40.0);
             st.pen.p.round(r, 8.0, t.popup);
-            st.pen.p.text(st.pen.g, &words, TEXT, r.inset2(16.0, 0.0), Align::Center, t.text);
+            st.pen.p.text(st.pen.g, words, TEXT, r.inset2(16.0, 0.0), Align::Center, t.text);
         }
         let mut at = self.at;
         if st.pen.scrollbar("list scroll", page, &mut at, all) {
@@ -331,11 +357,16 @@ impl View for ListView {
     }
 
     fn bar(&mut self, st: &mut Stage) {
-        st.tools(vec![
+        let mut tools = vec![
             Tool::Button { icon: icons::UP, name: "Up (Backspace)", on: false, enabled: true, cmd: Cmd::Back },
             Tool::Line,
-            tool(icons::MORE, "More", Cmd::More(Rect::default())),
-        ]);
+        ];
+        if self.all.is_some() {
+            let name = "Take everything out, into a folder beside it";
+            tools.push(Tool::Words { text: "Extract".into(), width: 64.0, name, cmd: Cmd::Extract });
+        }
+        tools.push(tool(icons::MORE, "More", Cmd::More(Rect::default())));
+        st.tools(tools);
     }
 
     fn wheel(&mut self, _x: f32, _y: f32, _dx: f32, dy: f32, _m: Mods, _s: &Settings) -> Option<Cmd> {
@@ -394,7 +425,21 @@ impl View for ListView {
     }
 
     fn cmd(&mut self, c: &Cmd, _hwnd: HWND, _s: &mut Settings) -> bool {
-        matches!(c, Cmd::Back) && self.out()
+        match c {
+            Cmd::Back => self.out(),
+            Cmd::Extract => {
+                self.extract();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn menu(&self) -> Vec<Item> {
+        if self.all.is_none() {
+            return vec![];
+        }
+        vec![item(icons::PACKAGE, "Extract all", "", Cmd::Extract)]
     }
 
     fn facts(&self) -> Vec<(String, String)> {

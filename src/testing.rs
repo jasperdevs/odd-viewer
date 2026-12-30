@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub struct Test {
+    /// Other windows that were started from here. They go with this one.
+    second: Vec<std::process::Child>,
     steps: Vec<String>,
     at: usize,
     until: Instant,
@@ -43,6 +45,14 @@ fn code(name: &str) -> u16 {
     }
 }
 
+impl Drop for Test {
+    fn drop(&mut self) {
+        for c in &mut self.second {
+            let _ = c.kill();
+        }
+    }
+}
+
 impl Test {
     pub fn new(script: &Path) -> Test {
         Test {
@@ -53,6 +63,7 @@ impl Test {
             shot: None,
             log: String::new(),
             out: script.with_extension("log"),
+            second: vec![],
         }
     }
 
@@ -123,6 +134,18 @@ impl Test {
                 "lose" => a.make_new(),
                 "leave" => a.leave(),
                 "away" => a.click_away(true),
+                "tabs" => self.say(&format!("tabs {}", a.tabs_in_words())),
+                "drop" => a.dropped(rest.split('|').map(PathBuf::from).collect()),
+                // Like a double-click in a folder while this window is open.
+                "second" => {
+                    let exe = std::env::current_exe().unwrap();
+                    self.second.extend(std::process::Command::new(exe).arg(rest).spawn());
+                }
+                "seconds" => {
+                    let open = self.second.iter_mut().filter_map(|c| c.try_wait().ok()).filter(|c| c.is_none());
+                    let n = open.count();
+                    self.say(&format!("{n} more windows"));
+                }
                 "wait" => {
                     self.until = Instant::now() + Duration::from_millis(n[0] as u64);
                     return;
