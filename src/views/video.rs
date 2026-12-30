@@ -30,6 +30,9 @@ pub struct VideoView {
     room: (f32, f32),
     turn: i32,
     shown: Option<(String, Instant)>,
+    /// What it begins with, until the player itself has a picture.
+    first: Option<crate::preview::Shot>,
+    first_bitmap: Option<windows::Win32::Graphics::Direct2D::ID2D1Bitmap1>,
     preview: Option<crate::preview::Preview>,
     preview_bitmap: Option<(f64, windows::Win32::Graphics::Direct2D::ID2D1Bitmap1)>,
     remember: bool,
@@ -90,6 +93,8 @@ impl VideoView {
             room: (1.0, 1.0),
             turn: 0,
             shown: None,
+            first: None,
+            first_bitmap: None,
             preview: None,
             preview_bitmap: None,
             remember: s.yes("remember"),
@@ -128,6 +133,19 @@ impl VideoView {
         // Asked directly, because nothing is drawn while the window is minimized.
         let n = self.player.now();
         !n.paused && !n.ended && !n.idle && n.trouble.is_none()
+    }
+
+    pub fn first_picture(&mut self, shot: crate::preview::Shot) {
+        if self.is_dark() {
+            self.guess = self.guess.or(Some((shot.1 as f32, shot.2 as f32)));
+            self.first = Some(shot);
+        }
+    }
+
+    /// Its first picture is not there yet, and nothing has gone wrong.
+    pub fn is_dark(&self) -> bool {
+        let n = self.player.now();
+        self.first.is_none() && (n.number != self.number || !n.started && n.trouble.is_none())
     }
 
     /// It has come to its end, and does not start again by itself.
@@ -468,6 +486,25 @@ impl VideoView {
         self.now.title == "song.wav"
     }
 
+    fn draw_first(&mut self, st: &mut Stage) {
+        use windows::Win32::Graphics::Direct2D::Common::*;
+        use windows::Win32::Graphics::Direct2D::*;
+        let Some((_, w, h, data)) = self.first.as_ref().filter(|_| self.now.trouble.is_none()) else { return };
+        if self.first_bitmap.is_none() {
+            let props = pixel_props(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
+            let size = D2D_SIZE_U { width: *w, height: *h };
+            let made = unsafe { st.pen.p.dc.CreateBitmap(size, Some(data.as_ptr() as *const _), w * 4, &props) };
+            self.first_bitmap = made.ok();
+        }
+        let Some(b) = &self.first_bitmap else { return };
+        let a = st.area;
+        let k = (a.w / *w as f32).min(a.h / *h as f32);
+        let (bw, bh) = (*w as f32 * k, *h as f32 * k);
+        let to = rect(a.x + (a.w - bw) / 2.0, a.y + (a.h - bh) / 2.0, bw, bh);
+        let how = D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC;
+        unsafe { st.pen.p.dc.DrawBitmap(b, Some(&to.d2d()), 1.0, how, None, None) };
+    }
+
     /// A card over the line: the picture, and under it the time. Its middle is where the mouse is.
     fn show_preview(&mut self, st: &mut Stage, x: f32, y: f32, at: f64) {
         use windows::Win32::Graphics::Direct2D::Common::*;
@@ -532,6 +569,9 @@ impl View for VideoView {
         if !self.has_hole() {
             let c = if self.kind == Kind::Audio { st.pen.t.page } else { BLACK };
             st.pen.p.fill(st.area, c);
+            self.draw_first(st);
+        } else {
+            (self.first, self.first_bitmap) = (None, None);
         }
         if let Some(t) = &self.now.trouble {
             st.say("This file can't be played", &t.clone());
@@ -917,6 +957,7 @@ impl View for VideoView {
 
     fn renew(&mut self, _carry: Carry) {
         self.preview_bitmap = None;
+        self.first_bitmap = None;
         if let Some(m) = &mut self.music {
             m.renew();
         }

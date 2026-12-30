@@ -45,7 +45,8 @@
 
 - OddViewer takes about 32 MB on the drive after Setup, and not 201. It opens files as quickly as before
 - OddViewer starts in about 45 ms, and not in 215
-- A video moves about 270 ms after you open it, and not after 460. Only the very first one takes longer
+- A video opens with its first picture right away, and no longer with a black window. On a busy PC that took about 110 ms, and not 460
+- OddViewer goes first while it opens a file, so a busy PC slows it down less
 - Nothing fades or slides any more, so everything is there at once. The buttons go the moment the mouse leaves. A setting brings the animations back
 - The first drawing with words in it opens in about 12 ms, and not in 3 seconds
 - DPX and Sun pictures open in under 20 ms, and not in 200 to 400
@@ -59,6 +60,7 @@
 - Next and Previous in a song go to a song, and not to the picture of its cover
 - A thin line at the edges of the window
 - Lyrics go on to the end of the song, also when you turn them on in the middle of it
+- The small picture over the line of a video is upright for videos from phones, and has the right colors
 - No more stripes in the dark part behind the name at the top
 - When the driver of the graphics card is updated, what you wrote stays
 - Letting go of the line of a video lands exactly where you let go

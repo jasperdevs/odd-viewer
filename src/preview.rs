@@ -5,7 +5,7 @@ use std::ffi::{CString, c_int, c_void};
 use std::path::Path;
 use std::sync::mpsc::*;
 
-type Shot = (f64, u32, u32, Vec<u8>);
+pub type Shot = (f64, u32, u32, Vec<u8>);
 
 pub struct Preview {
     ask: Sender<f64>,
@@ -82,6 +82,8 @@ impl Quiet {
                 ("demuxer-max-bytes", if fast { "4MiB" } else { "400MiB" }),
                 ("sws-fast", if fast { "yes" } else { "no" }),
                 ("autoload-files", "no"),
+                // The other way to make colors is wrong for videos with the colors of old television.
+                ("sws-allow-zimg", "no"),
                 ("osd-level", "0"),
             ] {
                 (l.set_option_string)(h, c(n).as_ptr(), c(v).as_ptr());
@@ -121,6 +123,28 @@ impl Quiet {
         }
     }
 
+    /// The same for the very first one. The player says that it is there only after somebody has taken it or a fifth of
+    /// a second has gone by, so this one looks for it.
+    fn begins(&self, until: f64) -> bool {
+        let from = std::time::Instant::now();
+        loop {
+            let e = unsafe { &*((self.l.wait_event)(self.h, 0.002) as *const Event) };
+            match e.id {
+                1 | 7 => return false,
+                21 => return true,
+                _ => {}
+            }
+            if unsafe { (self.l.render_context_update)(self.draw) } & 1 != 0 {
+                // Until it is taken the player answers nothing, not even how large it is. So a tiny one is taken first.
+                self.shot(16, 16);
+                return self.size().is_some();
+            }
+            if from.elapsed().as_secs_f64() > until {
+                return false;
+            }
+        }
+    }
+
     fn size(&self) -> Option<(f64, f64)> {
         let number = |n: &str| {
             let mut v = 0i64;
@@ -129,6 +153,15 @@ impl Quiet {
         };
         let (w, h) = (number("dwidth"), number("dheight"));
         (w >= 1.0 && h >= 1.0).then_some((w, h))
+    }
+
+    /// Phones film sideways and only write down how it has to be turned. The player here leaves that to others.
+    fn upright(&self, w: u32, h: u32, data: Vec<u8>) -> (u32, u32, Vec<u8>) {
+        let mut turn = 0i64;
+        unsafe {
+            (self.l.get_property)(self.h, c("video-params/rotate").as_ptr(), 4, &mut turn as *mut _ as *mut _);
+        }
+        turned(w, h, data, turn)
     }
 
     fn shot(&self, w: u32, h: u32) -> Option<Vec<u8>> {
@@ -154,6 +187,30 @@ impl Quiet {
         let line = w as usize * 4;
         Some(data.chunks_exact(stride).flat_map(|r| r[..line].iter().copied()).collect())
     }
+}
+
+/// Turned to the right by that many degrees.
+fn turned(w: u32, h: u32, data: Vec<u8>, turn: i64) -> (u32, u32, Vec<u8>) {
+    let (wide, high) = (w as usize, h as usize);
+    let (nw, nh) = if turn.rem_euclid(180) == 90 { (h, w) } else { (w, h) };
+    let from = |x: usize, y: usize| match turn.rem_euclid(360) {
+        90 => (y, high - 1 - x),
+        180 => (wide - 1 - x, high - 1 - y),
+        270 => (wide - 1 - y, x),
+        _ => (x, y),
+    };
+    if turn.rem_euclid(360) == 0 {
+        return (w, h, data);
+    }
+    let mut out = Vec::with_capacity(data.len());
+    for y in 0..nh as usize {
+        for x in 0..nw as usize {
+            let (fx, fy) = from(x, y);
+            let i = (fy * wide + fx) * 4;
+            out.extend_from_slice(&data[i..i + 4]);
+        }
+    }
+    (nw, nh, out)
 }
 
 impl Drop for Quiet {
@@ -188,6 +245,7 @@ fn work(path: String, asked: Receiver<f64>, send: Sender<Shot>) {
             let scale = (480.0 / w).min(360.0 / h);
             let (w, h) = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
             if let Some(d) = q.shot(w, h) {
+                let (w, h, d) = q.upright(w, h, d);
                 if send.send((at, w, h, d)).is_err() {
                     return;
                 }
@@ -210,7 +268,7 @@ pub fn cover(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     q.tell(&["set", "autoload-files", "yes"]);
     q.tell(&["set", "cover-art-auto", "exact"]);
     q.tell(&["loadfile", &path.to_string_lossy()]);
-    if !q.ready(8.0) {
+    if !q.begins(8.0) {
         return None;
     }
     let (w, h) = q.size().filter(|s| s.0 * s.1 < 1.0e8)?;
@@ -218,11 +276,35 @@ pub fn cover(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((w as u32, h as u32, d))
 }
 
+/// The picture a video begins with, without the graphics card, whose driver takes a while to come. Nothing for one with
+/// more light than a usual screen has, because that would not look the same here.
+pub fn first(path: &Path, at: f64, give: impl FnOnce(Shot)) -> Option<()> {
+    let q = Quiet::new(false)?;
+    q.tell(&["set", "hr-seek", "yes"]);
+    let start = if at > 0.0 { format!("start={at:.3}") } else { "start=none".into() };
+    q.tell(&["loadfile", &path.to_string_lossy(), "replace", "-1", &start]);
+    if !q.begins(1.5) {
+        return None;
+    }
+    let mut gamma: *mut std::ffi::c_char = std::ptr::null_mut();
+    unsafe { (q.l.get_property)(q.h, c("video-params/gamma").as_ptr(), 1, &mut gamma as *mut _ as *mut _) };
+    if !gamma.is_null() && matches!(unsafe { std::ffi::CStr::from_ptr(gamma) }.to_bytes(), b"pq" | b"hlg") {
+        return None;
+    }
+    let (w, h) = q.size()?;
+    let scale = (2560.0 / w.max(h)).min(1.0);
+    let (w, h) = ((w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32);
+    // Before the player here goes, which takes a while.
+    let (w, h, data) = q.upright(w, h, q.shot(w, h)?);
+    give((at, w, h, data));
+    Some(())
+}
+
 /// Rare kinds of pictures that only the player knows, in blue, green, red.
 pub fn still(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     let q = Quiet::new(false)?;
     q.tell(&["loadfile", &path.to_string_lossy()]);
-    if !q.ready(8.0) {
+    if !q.begins(8.0) {
         return None;
     }
     let (w, h) = q.size().filter(|s| s.0 * s.1 < 4.0e8)?;
@@ -255,4 +337,25 @@ pub fn about(path: &Path) -> Option<(u32, u32, f64)> {
         v.max(0) as u32
     };
     Some((n("track-list/0/demux-w"), n("track-list/0/demux-h"), v))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::turned;
+
+    #[test]
+    fn turns_to_the_right() {
+        // One line with a, b, c becomes one column, and the other way round it stands on its head.
+        let line: Vec<u8> = [1, 2, 3].iter().flat_map(|n| [*n; 4]).collect();
+        let first = |t| {
+            let (w, h, d) = turned(3, 1, line.clone(), t);
+            (w, h, d.chunks(4).map(|p| p[0]).collect::<Vec<_>>())
+        };
+        assert_eq!(first(0), (3, 1, vec![1, 2, 3]));
+        assert_eq!(first(90), (1, 3, vec![1, 2, 3]));
+        assert_eq!(first(180), (3, 1, vec![3, 2, 1]));
+        assert_eq!(first(270), (1, 3, vec![3, 2, 1]));
+        let (w, h, d) = turned(2, 2, [1, 2, 3, 4].iter().flat_map(|n| [*n; 4]).collect(), 90);
+        assert_eq!((w, h, d[0], d[4], d[8], d[12]), (2, 2, 3, 1, 4, 2));
+    }
 }

@@ -12,7 +12,7 @@ use crate::ui::*;
 use crate::view::*;
 use crate::views::{self, picture::PictureView, video::VideoView};
 use crate::window::{self, BUTTON, Full, TITLE_BAR};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -247,6 +247,7 @@ pub struct App {
     glass: bool,
     /// Known before there was a player.
     video_size: Option<(PathBuf, (f32, f32))>,
+    video_first: Option<(PathBuf, crate::preview::Shot)>,
     /// The window still has to take the shape of what it shows.
     shape_due: bool,
     /// Where a window for this kind of file was the last time, and the name it is kept under.
@@ -330,7 +331,17 @@ fn give(w: HWND, path: &Path, tab: bool) -> bool {
     }
 }
 
+fn hurry(yes: bool) {
+    use windows::Win32::System::Threading::*;
+    let how = if yes { HIGH_PRIORITY_CLASS } else { NORMAL_PRIORITY_CLASS };
+    unsafe {
+        let _ = SetPriorityClass(GetCurrentProcess(), how);
+    }
+}
+
 pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: bool, started: Instant) -> Result<()> {
+    // Somebody waits for it, whatever else the PC is doing. Once it is there it is like all others again.
+    hurry(true);
     let card = Gfx::begin();
     crate::testing::seen("");
     unsafe {
@@ -358,6 +369,22 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
         if matches!(early, Some(Kind::Video | Kind::Audio)) {
             std::thread::spawn(crate::mpv::lib);
             path.as_deref().filter(|_| early == Some(Kind::Video)).inspect(|p| ask_video_size(p));
+            if let Some(p) = path.clone().filter(|_| early == Some(Kind::Video)) {
+                let at = if s.yes("remember") { s.place_of(&p) } else { 0.0 };
+                std::thread::spawn(move || {
+                    crate::preview::first(&p.clone(), at, move |shot| {
+                        crate::testing::seen("first picture");
+                        post(move |a| {
+                            a.dirty = true;
+                            match a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()) {
+                                Some(v) if a.path.as_ref() == Some(&p) => v.first_picture(shot),
+                                // It can be quicker than the window.
+                                _ => a.video_first = Some((p, shot)),
+                            }
+                        });
+                    });
+                });
+            }
         }
         crate::testing::step("file asked", started);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -479,6 +506,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
             pause: 0.0,
             glass,
             video_size: None,
+            video_first: None,
             shape_due: false,
             shape: None,
             held: false,
@@ -512,12 +540,25 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
         crate::testing::step("app", started);
         // No empty window: it comes with its first picture, or after a moment without it.
         let until = Instant::now() + Duration::from_millis(350);
+        // A video comes with its first picture. Before that there would be only black.
+        let film_until = Instant::now() + Duration::from_millis(1500);
+        let formed = Cell::new(false);
         turn_messages(|a| {
             let unknown = a.view.as_mut().is_none_or(|v| {
                 v.shape().is_some_and(|s| s.w == 0.0)
                     || v.as_any().downcast_mut::<VideoView>().is_some_and(|v| v.waits_for_cover())
             });
-            let wait = (a.path.is_some() && unknown && Instant::now() < until) || views::settings::welcoming();
+            let mut wait = (a.path.is_some() && unknown && Instant::now() < until) || views::settings::welcoming();
+            let dark = a.kind == Kind::Video
+                && Instant::now() < film_until
+                && a.view.as_mut().is_some_and(|v| v.as_any().downcast_mut::<VideoView>().is_some_and(|v| v.is_dark()));
+            if !wait && !a.shown && dark {
+                // It already takes its size, so that the first picture is made for it.
+                if !formed.replace(true) {
+                    a.paint();
+                }
+                wait = true;
+            }
             if !wait && !a.shown {
                 a.shown = true;
                 crate::testing::step("picture there", started);
@@ -525,6 +566,10 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
                 crate::testing::step("painted", started);
                 let _ = ShowWindow(a.hwnd, show);
                 crate::testing::step("shown", started);
+                std::thread::spawn(|| {
+                    std::thread::sleep(Duration::from_millis(700));
+                    hurry(false);
+                });
                 let _ = SetForegroundWindow(a.hwnd);
                 a.next = Some(Instant::now());
                 if let Some(e) = a.path.as_deref().map(files::ends_with).filter(|e| !e.is_empty()) {
@@ -1345,6 +1390,9 @@ impl App {
         }
         let mut v = VideoView::new(p, path, sound, kind, &self.s);
         v.guess = known.map(|k| k.1);
+        if let Some((_, shot)) = self.video_first.take().filter(|f| f.0 == path) {
+            v.first_picture(shot);
+        }
         self.show(Box::new(v));
     }
 
