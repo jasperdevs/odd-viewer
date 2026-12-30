@@ -11,6 +11,7 @@ mod gfx;
 mod highlight;
 mod midi;
 mod model;
+mod more;
 mod mpv;
 mod pdf;
 mod picture;

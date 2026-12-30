@@ -46,6 +46,11 @@ impl Maker<'_> {
             return self.runs.add(&t, style, link);
         }
         let mut s = style;
+        // What the page itself hides.
+        let hides = |s: &str| s.contains("display:none") || s.contains("display: none");
+        if k.attr("hidden").is_some() || k.attr("style").is_some_and(hides) {
+            return;
+        }
         match k.name.as_str() {
             "b" | "strong" => s.bold = true,
             "i" | "em" | "cite" => s.italic = true,
@@ -59,13 +64,20 @@ impl Maker<'_> {
                 return self.out.push(Block::Line);
             }
             "img" | "image" => {
-                if let Some(d) = k.attr("src").or(k.attr("href")).and_then(self.picture) {
+                if let Some(d) = k.attr("src").or(k.attr("href")).or(k.attr("recindex")).and_then(self.picture) {
                     self.end();
                     self.out.push(Block::Picture(d));
                 }
                 return;
             }
-            "head" | "script" | "style" | "template" => return,
+            "head" | "script" | "style" | "template" | "noscript" | "button" | "select" | "textarea" | "iframe"
+            | "object" | "video" | "audio" | "canvas" => return,
+            // The cover of a book is often a picture in a drawing.
+            "svg" => {
+                let mut all = vec![];
+                k.all("image", &mut all);
+                return all.into_iter().for_each(|i| self.one(i, style, link));
+            }
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {
                 self.end();
                 self.walk(k, style, link);
@@ -98,6 +110,8 @@ impl Maker<'_> {
                     }
                     self.one(li, style, link);
                     self.end();
+                    // An empty one must not give its mark to what comes next.
+                    self.mark.clear();
                 }
                 self.depth -= 1;
                 return;
@@ -135,7 +149,8 @@ impl Maker<'_> {
                 return self.out.push(Block::Table(rows));
             }
             "p" | "div" | "section" | "article" | "li" | "tr" | "td" | "header" | "footer" | "figure"
-            | "figcaption" | "dt" | "dd" | "center" | "table" | "main" | "aside" | "nav" => {
+            | "figcaption" | "dt" | "dd" | "dl" | "center" | "table" | "main" | "aside" | "nav" | "form"
+            | "fieldset" | "legend" | "details" | "summary" | "address" | "body" | "html" => {
                 self.end();
                 self.walk(k, style, link);
                 return self.end();

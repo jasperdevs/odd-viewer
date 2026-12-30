@@ -82,7 +82,23 @@ pub fn add() -> bool {
             // These start something. Windows must go on doing that.
             if matches!(
                 e,
-                "bat" | "cmd" | "reg" | "url" | "inf" | "msix" | "appx" | "msixbundle" | "appxbundle" | "jar"
+                "bat"
+                    | "cmd"
+                    | "reg"
+                    | "url"
+                    | "inf"
+                    | "msix"
+                    | "appx"
+                    | "msixbundle"
+                    | "appxbundle"
+                    | "jar"
+                    | "vbs"
+                    | "vbe"
+                    | "wsf"
+                    | "hta"
+                    | "ahk"
+                    | "au3"
+                    | "website"
             ) {
                 continue;
             }

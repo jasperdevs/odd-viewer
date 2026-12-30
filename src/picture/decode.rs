@@ -44,6 +44,11 @@ fn says(data: &[u8]) -> Option<(u32, u32)> {
 }
 
 pub fn file(path: &Path, wanted: &dyn Fn() -> bool) -> Answer {
+    if let Some(d) = crate::more::pictures::inside(path) {
+        let mut p = bytes(d?, Path::new(""))?;
+        p.add_levels();
+        return Ok(p);
+    }
     let data = std::fs::read(path).map_err(|e| Trouble::File(why(&e)))?;
     if data.is_empty() {
         return Err(Trouble::File("The file is empty.".into()));
@@ -67,6 +72,13 @@ pub fn memory(data: Vec<u8>) -> Option<Pixels> {
         now = now.half();
     }
     Some(now)
+}
+
+/// An icon that is one of many in a file.
+pub fn icon_file(data: Vec<u8>) -> Option<Picture> {
+    let (w, h) = says(&data)?;
+    room(w as usize, h as usize, 8)?;
+    icon(&data).or_else(|| common(data, "ico"))
 }
 
 /// Asks only the first bytes.
@@ -153,6 +165,8 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
         svg(&data, path)
     } else if data.starts_with(b"PK\x03\x04") {
         painting(&data)
+    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"ACON") {
+        crate::more::pictures::cursor(&data)
     } else {
         None
     };

@@ -30,22 +30,51 @@ pub enum Kind {
 
 const PICTURES: &str = "jpg jpeg jpe jfif jif png apng gif webp bmp dib ico cur tif tiff tga dds pnm pbm pgm ppm pam qoi exr hdr ff \
     farbfeld svg svgz jxl avif avifs heic heif hif jp2 j2k jpf jpx jpm j2c jpc psd psb jxr wdp hdp kra ora pcx sgi rgb bw xbm xpm xwd dpx cin jls pgx ras sun wbmp fits fit \
-    cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf mrw mef mos iiq 3fr fff rwl kdc dcr gpr raw";
+    cr2 cr3 crw nef nrw arw srf sr2 dng raf orf rw2 pef srw x3f erf mrw mef mos iiq 3fr fff rwl kdc dcr gpr raw \
+    ani icns emf wmf emz wmz eps epsf epsi ps dxf dwg sketch fig xd blend blend1 afphoto afdesign afpub af procreate cdr clip skp indd \
+    pages key numbers odg otg xmind mscz ggb";
 const VIDEOS: &str = "mp4 m4v mov mkv webm avi wmv asf flv f4v mpg mpeg m2v mpe m1v ts m2ts mts mt2s vob ogv ogm 3gp 3g2 rm rmvb divx xvid \
     mxf dv y4m ivf nut wtv amv m4s h264 h265 264 265 hevc obu bik mjpeg mjpg";
 const AUDIOS: &str = "mp3 m4a m4b aac flac wav wave ogg oga opus wma aif aiff aifc alac ape wv mka ac3 eac3 dts amr au snd caf mp2 mpc tta \
     spx tak dsf dff ra mod xm it s3m w64 thd mid midi kar rmi";
-const DOCUMENTS: &str = "md markdown mdown mkd mdx docx docm dotx odt epub pptx pptm ppsx odp rtf ipynb eml";
-const TABLES: &str = "csv tsv xlsx xlsm xlsb xls ods";
+const DOCUMENTS: &str = "md markdown mdown mkd mdx docx docm dotx dotm odt ott fodt epub pptx pptm ppsx ppsm potx potm \
+    odp otp fodp rtf ipynb eml emlx mbox msg oft doc dot ppt pps pot fb2 fbz mobi azw azw3 prc html htm xhtml shtml xht mht mhtml \
+    vcf vcard ics ical ifb vcs torrent url webloc website";
+const TABLES: &str = "csv tsv xlsx xlsm xlsb xls ods xltx xltm xlam xlt xla ots fods db sqlite sqlite3 db3 parquet";
 const ARCHIVES: &str = "zip 7z rar tar gz tgz bz2 tbz tbz2 xz txz zst tzst lz lzma cab iso cbz cbr cb7 cbt jar apk xpi nupkg whl vsix \
     appx msix msixbundle appxbundle xapk ipa crx deb rpm cpio lha lzh ar war ear aar pak3";
 const FONTS: &str = "ttf otf ttc otc woff woff2";
 const MODELS: &str = "stl obj ply glb gltf 3mf";
 /// Ends with these are text, whatever is in them. Everything else that looks like text is shown as text too.
 const TEXTS: &str = "txt log ini cfg conf json jsonc json5 xml yml yaml toml rs c h cpp cc cxx hpp hh cs js mjs cjs ts tsx jsx py pyw \
-    java kt kts go rb php swift lua luau sh bash zsh fish ps1 psm1 psd1 bat cmd html htm xhtml css scss sass less sql r jl dart scala clj ex exs erl hs ml fs \
+    java kt kts go rb php swift lua luau sh bash zsh fish ps1 psm1 psd1 bat cmd css scss sass less sql r jl dart scala clj ex exs erl hs ml fs \
     vb pas asm s zig nim v vue svelte astro tex bib srt vtt ass ssa sub lrc nfo diff patch gradle cmake make mk dockerfile gitignore \
-    gitattributes editorconfig env properties reg inf url desktop plist graphql proto tf hcl glsl hlsl wgsl vert frag shader gd rst adoc org";
+    gitattributes editorconfig env properties reg inf desktop plist graphql proto tf hcl glsl hlsl wgsl vert frag shader gd rst adoc org";
+/// These are text too, if that is what is in them. Some programs use the same endings for something else.
+const SOURCES: &str = "csproj vbproj fsproj vcxproj sqlproj shproj sln slnx props targets nuspec resx xaml axaml cshtml razor vbhtml \
+    config manifest user filters rc def idl inl ipp tpp cppm ixx cu cuh ino pde m mm pch metal hlsli fx cginc usf \
+    comp geom tesc tese rgen rchit vhdl sv svh cob cbl cpy ada adb ads f f77 f90 f95 f03 f08 for pro lisp lsp cl \
+    el scm ss rkt nix prisma sol vy move cairo ejs hbs handlebars mustache twig liquid pug jade haml slim erb \
+    jinja j2 njk ftl vm tmpl tpl styl stylus pcss postcss po ndjson jsonl geojson topojson har webmanifest map gpx \
+    kml tcx srtx sbv smi vbs vbe wsf hta ahk au3 nsi nsh iss lsl jsh groovy gvy kql cypher cql psql pgsql plsql \
+    ddl dml prql cr hx d di mli re rei elm purs idr lean agda coq thy fst fsx fsi raku p6 pl pm pod t tcl tk \
+    expect awk sed fishrc bashrc zshrc profile bash_profile vim vimrc nvim ksh csh nu elv xonsh bzl bazel star \
+    bara gn gni ninja meson cmakelists mak am ac in m4 pc spec ebuild pkgbuild rake gemspec podfile cabal opam sbt \
+    lock sum work npmrc yarnrc nvmrc babelrc eslintrc prettierrc stylelintrc dockerignore npmignore eslintignore \
+    helmignore containerfile vagrantfile procfile justfile just jenkinsfile tfvars tfstate bicep nomad pkr rego \
+    cue dhall jsonnet libsonnet ron kdl hjson cson edn ion avsc thrift capnp fbs asn asn1 wsdl xsd xsl xslt dtd \
+    rng rnc opml rss atom rdf ttl nt n3 owl sparql rq strings stringsdict xliff xlf tmx resw arb pbxproj xcconfig \
+    storyboard xib entitlements modulemap gypi gyp wat wast ll s79 asm51 nasm inc lst sym lds icf svd dtsi overlay \
+    kicad_pcb kicad_sch kicad_mod net cir sp spice gcode gco nc tap cnc ngc scad jscad mtl pov usda shader_test \
+    compute cg cgfx fxh gdshader tres tscn godot import unity prefab meta asset mat anim uxml uss asmdef csx linq \
+    dax ps1xml psc1 pssc cdxml clixml rdl rdlc dtsx dsn textile wiki mediawiki creole asciidoc rmd qmd typ sty cls \
+    dtx ltx bbl bst aux toc rnw mom troff nroff pdb cif mol sdf xyz fasta fa fna faa fastq fq gff gff3 gtf bed sam \
+    nwk newick phy aln pem crt cer csr pub asc service socket timer mount slice network netdev htaccess htpasswd \
+    nginx cnf tnsnames sysctl rules fstab crontab pls m3u m3u8 xspf asx wpl zpl ffmetadata edl fcpxml otio ttml \
+    dfxp scc cap lrcx out err trace diag readme license copying authors changelog todo notes vmx vmxf vbox ovf qrc \
+    ui pri qml qss dpr dpk dfm lfm lpr lpi pp bas vbg vbp bi gml yy yyp squirrel as mxml jsfl es6 es flow coffee \
+    litcoffee ls civet imba cts marko riot mjml jsp jspx jspf tag asp aspx ascx asmx ashx master skin php3 php4 \
+    php5 phtml phps cfm cfml cfc slang osl rsl sl vfl psh vsh fsh glslv glslf vhd";
 
 pub fn ends_with(path: &Path) -> String {
     path.extension().unwrap_or_default().to_string_lossy().to_lowercase()
@@ -56,20 +85,14 @@ pub fn in_list(list: &str, ext: &str) -> bool {
 }
 
 pub fn kind_by_name(path: &Path) -> Option<Kind> {
-    let ext = ends_with(path);
-    Some(match ext.as_str() {
-        "pdf" | "ai" => Kind::Pdf,
-        e if in_list(PICTURES, e) => Kind::Picture,
-        e if in_list(VIDEOS, e) => Kind::Video,
-        e if in_list(AUDIOS, e) => Kind::Audio,
-        e if in_list(DOCUMENTS, e) => Kind::Document,
-        e if in_list(TABLES, e) => Kind::Table,
-        e if in_list(ARCHIVES, e) => Kind::Archive,
-        e if in_list(FONTS, e) => Kind::Font,
-        e if in_list(MODELS, e) => Kind::Model,
-        e if in_list(TEXTS, e) => Kind::Text,
-        _ => return None,
-    })
+    // Asked for each file of a folder.
+    static ALL: std::sync::OnceLock<std::collections::HashMap<&str, Kind>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        // The first one that has it counts: .ts is a video before it is anything else.
+        let each = all_endings().into_iter().rev().flat_map(|(k, all)| all.into_iter().map(move |e| (e, k)));
+        each.chain([("ai", Kind::Pdf)]).collect()
+    });
+    all.get(ends_with(path).as_str()).copied()
 }
 
 /// Every ending the app offers to open, by group. For the settings of Windows.
@@ -85,7 +108,7 @@ pub fn all_endings() -> Vec<(Kind, Vec<&'static str>)> {
         (Kind::Archive, list(ARCHIVES)),
         (Kind::Font, list(FONTS)),
         (Kind::Model, list(MODELS)),
-        (Kind::Text, list(TEXTS)),
+        (Kind::Text, [list(TEXTS), list(SOURCES)].concat()),
     ]
 }
 
@@ -156,6 +179,9 @@ pub fn kind_by_content(head: &[u8]) -> Kind {
     if has(0, b"glTF") {
         return Kind::Model;
     }
+    if let Some(k) = crate::more::kind_by_content(head) {
+        return k;
+    }
     if looks_like_text(head) { Kind::Text } else { Kind::Other }
 }
 
@@ -173,14 +199,15 @@ pub fn kind(path: &Path) -> Kind {
     }
     // These endings mean two things.
     let ext = ends_with(path);
-    if let Some(k) = kind_by_name(path)
-        .filter(|_| !matches!(ext.as_str(), "ts" | "mts" | "mod" | "ai" | "obj" | "raw" | "it" | "sub" | "pak3"))
-    {
+    let either = in_list(crate::more::EITHER, &ext) || in_list(SOURCES, &ext);
+    if let Some(k) = kind_by_name(path).filter(|_| {
+        !either && !matches!(ext.as_str(), "ts" | "mts" | "mod" | "ai" | "obj" | "raw" | "it" | "sub" | "pak3")
+    }) {
         return k;
     }
     match head(path, 4096) {
-        Ok(h) => match kind_by_content(&h) {
-            Kind::Other => kind_by_name(path).unwrap_or(Kind::Other),
+        Ok(h) => match crate::more::kind_of(&ext, &h).unwrap_or_else(|| kind_by_content(&h)) {
+            Kind::Other if !either => kind_by_name(path).unwrap_or(Kind::Other),
             Kind::Text if ext == "obj" => Kind::Model,
             k => k,
         },
@@ -765,6 +792,18 @@ pub fn shell_picture(path: &Path, size: i32) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_ending_is_there_twice() {
+        let mut seen = std::collections::HashMap::new();
+        for (kind, all) in all_endings() {
+            for e in all {
+                // A video, or TypeScript.
+                assert!(seen.insert(e, kind).is_none() || e == "ts", "{e}");
+                assert_eq!(e, e.to_lowercase());
+            }
+        }
+    }
 
     #[test]
     fn the_size_of_an_mkv_is_read() {

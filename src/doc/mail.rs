@@ -78,11 +78,18 @@ fn field(s: &str, name: &str) -> Option<String> {
 }
 
 #[derive(Default)]
-struct Found {
+pub struct Found {
     text: Option<String>,
-    web: Option<String>,
+    pub web: Option<String>,
     files: Vec<String>,
-    pictures: Vec<(String, Vec<u8>)>,
+    /// What the mail calls it, where it came from, and the picture.
+    pub pictures: Vec<(String, String, Vec<u8>)>,
+}
+
+pub fn parts(d: &[u8]) -> Found {
+    let mut f = Found::default();
+    part(d, &mut f, 0);
+    f
 }
 
 fn part(d: &[u8], f: &mut Found, deep: u8) -> Vec<(String, String)> {
@@ -117,8 +124,8 @@ fn part(d: &[u8], f: &mut Found, deep: u8) -> Vec<(String, String)> {
     {
         f.files.push(words(&n));
     } else if small.starts_with("image/") {
-        f.pictures.push((get("content-id").trim_matches(['<', '>']).to_string(), raw));
-    } else {
+        f.pictures.push((get("content-id").trim_matches(['<', '>']).to_string(), get("content-location"), raw));
+    } else if !small.starts_with("text/css") {
         let t = decode(&raw, &field(&kind, "charset").unwrap_or("utf-8".into()));
         let to = if small.starts_with("text/html") { &mut f.web } else { &mut f.text };
         to.get_or_insert(t);
@@ -150,7 +157,7 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
     if let Some(w) = f.web {
         let picture = |src: &str| {
             let id = src.strip_prefix("cid:")?;
-            f.pictures.iter().find(|p| p.0 == id).map(|p| p.1.clone())
+            f.pictures.iter().find(|p| p.0 == id).map(|p| p.2.clone())
         };
         out.extend(web::blocks(&w, &picture));
     } else if let Some(t) = f.text {

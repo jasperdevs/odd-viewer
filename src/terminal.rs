@@ -356,9 +356,17 @@ fn name_of(k: Kind) -> &'static str {
     }
 }
 
+/// A page or a drawing with nothing to show is still text, in the window too.
+fn is_only_text(p: &Path) -> bool {
+    crate::more::better_as_text(p) && files::head(p, 4096).is_ok_and(|h| !h.contains(&0))
+}
+
 fn info(p: &Path) -> Result<Value, Trouble> {
+    info_as(p, files::kind(p)).or_else(|e| if is_only_text(p) { info_as(p, Kind::Text) } else { Err(e) })
+}
+
+fn info_as(p: &Path, kind: Kind) -> Result<Value, Trouble> {
     let damaged = |w: String| ("damaged", w);
-    let kind = files::kind(p);
     let mut v = json!({ "file": p, "kind": name_of(kind) });
     if kind != Kind::Folder {
         v["bytes"] = std::fs::metadata(p).map_or(0, |m| m.len()).into();
@@ -402,7 +410,7 @@ fn info(p: &Path) -> Result<Value, Trouble> {
             Ok(d) => v["pages"] = d.sizes.len().into(),
             Err(e) => return Err(locked(e)),
         },
-        Kind::Document => v["words"] = text(p)?.split_whitespace().count().into(),
+        Kind::Document => v["words"] = text_as(p, kind)?.split_whitespace().count().into(),
         Kind::Table => {
             let t = crate::table::read(p).map_err(damaged)?;
             (v["rows"], v["columns"]) = (t[0].1.height().into(), t[0].1.width().into());
@@ -423,8 +431,12 @@ fn locked(t: crate::pdf::Trouble) -> Trouble {
 }
 
 fn text(p: &Path) -> Result<String, Trouble> {
+    text_as(p, files::kind(p)).or_else(|e| if is_only_text(p) { text_as(p, Kind::Text) } else { Err(e) })
+}
+
+fn text_as(p: &Path, kind: Kind) -> Result<String, Trouble> {
     let damaged = |w: String| ("damaged", w);
-    match files::kind(p) {
+    match kind {
         Kind::Pdf => Ok(crate::pdf::all_text(p).map_err(locked)?.join("\n\n")),
         Kind::Document => Ok(crate::doc::to_text(&crate::doc::read(p).map_err(damaged)?)),
         Kind::Table => {
@@ -543,6 +555,7 @@ fn features() -> String {
     for (k, all) in files::all_endings() {
         s += &format!("| {} | {} |\n", name_of(k), all.join(" "));
     }
+    s += "\nOf programs (exe dll sys and others) and installers (msi) it says what they are and who made them, and of shortcuts (lnk) where they lead. It never starts or follows them.\n";
     s += "\n## What you can do, in the window and in the terminal\n\n| | Window | Terminal |\n|---|---|---|\n";
     for (what, window, command) in [
         ("Open files", "Ctrl+O, or drop them", "`oddviewer open FILE...`"),

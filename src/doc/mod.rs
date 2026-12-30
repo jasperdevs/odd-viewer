@@ -76,15 +76,18 @@ impl Runs {
 /// Reads a document. The error is a sentence for the person.
 pub fn read(path: &std::path::Path) -> Result<Vec<Block>, String> {
     use crate::files::ends_with;
+    if let Some(made) = crate::more::document(path) {
+        return made;
+    }
     let data = std::fs::read(path).map_err(|e| crate::picture::decode::why(&e))?;
     if data.starts_with(b"\xd0\xcf\x11\xe0") {
         return Err("It has a password, or it was made with a very old Office. Open it in Office to see it.".into());
     }
     let text = |d: Vec<u8>| String::from_utf8_lossy(&crate::views::text::read_text(d).0).into_owned();
     let made = match ends_with(path).as_str() {
-        "docx" | "docm" | "dotx" => office::docx(&data),
-        "pptx" | "pptm" | "ppsx" => office::pptx(&data),
-        "odt" | "odp" => office::open_document(&data),
+        "docx" | "docm" | "dotx" | "dotm" => office::docx(&data),
+        "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => office::pptx(&data),
+        "odt" | "odp" | "ott" | "otp" => office::open_document(&data),
         "epub" => web::epub(&data),
         "rtf" => rtf::read(&data),
         "ipynb" => markdown::notebook(&text(data)),
