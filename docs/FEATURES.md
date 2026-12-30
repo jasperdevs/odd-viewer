@@ -37,6 +37,8 @@ It looks into a file before it believes the name. A file it does not know is sho
 | Look | Light, dark, or the same as Windows. | `theme` |
 | Animations | Menus and pages move softly. | `animations` |
 | Bar with the tools | Over pictures and videos. | `bar` |
+| Window fits the picture | It takes the shape of each picture and video. | `window-fits` |
+| See-through window | Around a picture, what is behind shines through. | `glass` |
 | Go around | After the last file comes the first one again. | `around` |
 | Ask before deleting | Files go to the Recycle Bin either way. | `ask-delete` |
 | Size | How large a picture is when it opens. | `zoom` |

@@ -34,6 +34,8 @@ pub struct VideoView {
     remember: bool,
     subtitles_off: bool,
     words_up: bool,
+    /// What Windows says about its size, until the player knows.
+    pub guess: Option<(f32, f32)>,
 }
 
 const SPEEDS: [f64; 8] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0];
@@ -75,6 +77,7 @@ impl VideoView {
             remember: s.yes("remember"),
             subtitles_off: !s.yes("subtitles"),
             words_up: false,
+            guess: None,
         }
     }
 
@@ -111,6 +114,10 @@ impl VideoView {
 
     fn tell(&mut self, words: String) {
         self.shown = Some((words, Instant::now()));
+    }
+
+    pub fn is_zoomed(&self) -> bool {
+        self.zoom > 0.0
     }
 
     fn apply_zoom(&mut self) {
@@ -383,7 +390,22 @@ impl View for VideoView {
     }
 
     fn hides_bar(&self) -> bool {
-        self.kind == Kind::Video && self.playing()
+        self.kind == Kind::Video && !self.now.ended && self.now.trouble.is_none()
+    }
+
+    fn shape(&self) -> Option<Shape> {
+        let n = self.player.now();
+        if self.kind != Kind::Video || n.trouble.is_some() {
+            return None;
+        }
+        // Nothing is known about it yet.
+        let known = n.number == self.number && n.w > 0 && n.h > 0 && n.turned.is_some();
+        let (w, h) = if known { (n.w as f32, n.h as f32) } else { self.guess.unwrap_or_default() };
+        Some(if known && n.turned.unwrap_or(0) % 180 == 90 {
+            Shape { w: h, h: w, grows: true }
+        } else {
+            Shape { w, h, grows: true }
+        })
     }
 
     fn press(&mut self, x: f32, y: f32, _m: Mods, _clicks: u32) {

@@ -121,6 +121,22 @@ const ROWS: &[Row] = &[
         "Over pictures and videos.",
         Choice("bar", &[("rests", "Hides by itself"), ("always", "Always there")]),
     ),
+    row(
+        0,
+        "Appearance",
+        icons::WINDOW,
+        "Window fits the picture",
+        "It takes the shape of each picture and video.",
+        Switch("window-fits"),
+    ),
+    row(
+        0,
+        "Appearance",
+        icons::PICTURE,
+        "See-through window",
+        "Around a picture, what is behind shines through.",
+        Switch("glass"),
+    ),
     row(0, "Files", icons::REPEAT, "Go around", "After the last file comes the first one again.", Switch("around")),
     row(
         0,
@@ -419,7 +435,7 @@ fn make(g: Rc<Gfx>, what: What) -> Result<()> {
         window::middle(hwnd, Some(size));
         let s = Settings::load();
         let t = Theme::load(s.text("theme"));
-        window::dress(hwnd, t.dark);
+        window::dress(hwnd, t.dark, false);
         let (w, h) = window::client(hwnd);
         let mut ui = Ui::new();
         ui.animate = s.yes("animations") && animations_wanted();
@@ -776,7 +792,7 @@ impl Side {
     fn restyle(&mut self) {
         self.t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
-        window::dress(self.hwnd, self.t.dark);
+        window::dress(self.hwnd, self.t.dark, false);
         self.dirty = true;
     }
 

@@ -317,8 +317,7 @@ impl PictureView {
                 let to = rect(area.x.round(), area.y.round(), area.w.round(), area.h.round());
                 // In place of the blurred one, not on top of it.
                 st.pen.p.clip(to);
-                let under = if st.full && !st.pen.t.contrast { crate::theme::BLACK } else { st.pen.t.page };
-                st.pen.p.fill(to, under);
+                st.pen.p.replace(st.ground);
                 if !self.picture.opaque && st.s.yes("checkers") {
                     let (x, y) = ((area.x + self.place.x).round(), (area.y + self.place.y).round());
                     let whole = rect(x, y, self.picture.w as f32 * z, self.picture.h as f32 * z);
@@ -433,6 +432,12 @@ pub fn percent(z: f32) -> String {
 }
 
 impl View for PictureView {
+    fn shape(&self) -> Option<Shape> {
+        let (w, h) = self.size();
+        // The small copy that comes first does not know how large the real one is.
+        Some(Shape { w, h, grows: self.quick || self.picture.drawing.is_some() })
+    }
+
     fn paint(&mut self, st: &mut Stage) {
         self.room = (st.area.w * st.scale, st.area.h * st.scale);
         self.scale = st.scale;

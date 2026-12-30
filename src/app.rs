@@ -203,6 +203,37 @@ pub struct App {
     drawn_at: Instant,
     /// The longest time in ms from one drawing to the next.
     pub pause: f32,
+    /// What is behind the window shines through where nothing is drawn.
+    glass: bool,
+    /// The window still has to take the shape of what it shows.
+    /// Known before there was a player.
+    video_size: Option<(PathBuf, (f32, f32))>,
+    shape_due: bool,
+    shape: Option<Shape>,
+    /// Where the person put the window, and where it is since it took the shape of a picture.
+    own: Option<(RECT, RECT)>,
+    /// A key is held down: the window keeps still until it is let go.
+    held: bool,
+    was_max: bool,
+    /// Where the mouse was last on the frame.
+    frame_mouse: (i32, i32),
+}
+
+/// The window can have the right shape before the player knows it.
+fn ask_video_size(path: &Path) {
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let Some(size) = files::video_size(&path) else { return };
+        post(move |a| {
+            if a.path.as_ref() != Some(&path) {
+                return;
+            }
+            match a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<VideoView>()) {
+                Some(v) => v.guess = Some(size),
+                None => a.video_size = Some((path, size)),
+            }
+        });
+    });
 }
 
 /// Gives the file to a window that is already open.
@@ -254,6 +285,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         });
         if matches!(early, Some(Kind::Video | Kind::Audio)) {
             std::thread::spawn(crate::mpv::lib);
+            path.as_deref().filter(|_| early == Some(Kind::Video)).inspect(|p| ask_video_size(p));
         }
         crate::testing::step("file asked", started);
         let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -287,7 +319,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         crate::testing::step("window made", started);
         let show = window::put_back(hwnd, s.text("window"));
         let t = Theme::load(s.text("theme"));
-        window::dress(hwnd, t.dark);
+        let glass = window::dress(hwnd, t.dark, s.yes("glass") && !t.contrast);
         let (w, h) = window::client(hwnd);
         crate::testing::step("window dressed", started);
         let surface = Surface::new(&g, hwnd, w, h)?;
@@ -320,7 +352,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             info: false,
             disk_facts: None,
             slides: None,
-            last_mouse: Instant::now(),
+            // It opens with nothing but the picture. The buttons come with the mouse.
+            last_mouse: Instant::now() - Duration::from_secs(9),
             last_paint: Instant::now(),
             dirty: true,
             next: None,
@@ -347,6 +380,14 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
             needed: 0,
             drawn_at: Instant::now(),
             pause: 0.0,
+            glass,
+            video_size: None,
+            shape_due: false,
+            shape: None,
+            own: None,
+            held: false,
+            frame_mouse: (0, 0),
+            was_max: show == SW_SHOWMAXIMIZED,
         };
         crate::testing::step("parts", started);
         APP.with(|a| *a.borrow_mut() = Some(app));
@@ -367,7 +408,8 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, started: 
         // No empty window: it comes with its first picture, or after a moment without it.
         let until = Instant::now() + Duration::from_millis(350);
         turn_messages(|a| {
-            let wait = (a.path.is_some() && a.view.is_none() && Instant::now() < until) || views::settings::welcoming();
+            let unknown = a.view.as_ref().is_none_or(|v| v.shape().is_some_and(|s| s.w == 0.0));
+            let wait = (a.path.is_some() && unknown && Instant::now() < until) || views::settings::welcoming();
             if !wait && !a.shown {
                 a.shown = true;
                 crate::testing::step("picture there", started);
@@ -482,7 +524,9 @@ impl App {
                 }
                 WM_SIZE => {
                     // Windows turns the messages itself while you pull at the edge.
+                    let max = w.0 as u32 == SIZE_MAXIMIZED;
                     if w.0 as u32 != SIZE_MINIMIZED && self.shown {
+                        self.shape_due |= std::mem::replace(&mut self.was_max, max) && !max;
                         self.jobs();
                         self.paint();
                     }
@@ -516,6 +560,16 @@ impl App {
                     }
                     return done;
                 }
+                WM_SIZING if !window::mods().shift => {
+                    if let Some(s) = self.own.and_then(|_| self.fits()) {
+                        window::keep_shape(self.hwnd, w.0 as u32, &mut *(l.0 as *mut RECT), s);
+                        return Some(LRESULT(1));
+                    }
+                }
+                WM_KEYUP | WM_KILLFOCUS if self.held => {
+                    self.held = false;
+                    self.dirty = true;
+                }
                 WM_SYSCHAR if w.0 == VK_RETURN.0 as usize => return done,
                 WM_SETTINGCHANGE | WM_THEMECHANGED | WM_SYSCOLORCHANGE => self.restyle(),
                 WM_ACTIVATE => {
@@ -547,7 +601,7 @@ impl App {
                 WM_MOUSELEAVE => {
                     self.tracking = false;
                     self.ui.left();
-                    self.dirty = true;
+                    self.mouse_gone();
                 }
                 WM_NCMOUSEMOVE => {
                     self.ui_at_frame(w);
@@ -557,7 +611,7 @@ impl App {
                 }
                 WM_NCMOUSELEAVE => {
                     self.ui.left();
-                    self.dirty = true;
+                    self.mouse_gone();
                 }
                 WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if matches!(w.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) => {
                     let (x, y) = self.ui_at_frame(w);
@@ -617,6 +671,7 @@ impl App {
                 }
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
                     let again = l.0 >> 30 & 1 == 1;
+                    self.held = again;
                     if self.key(w.0 as u16, window::mods(), again) {
                         return done;
                     }
@@ -683,7 +738,8 @@ impl App {
                 }
                 WM_CLOSE => {
                     self.leave_view();
-                    let place = self.full.placement(self.hwnd);
+                    let own = self.own_place();
+                    let place = self.full.placement(self.hwnd, own);
                     self.s.set("window", &place);
                     // Gone at once. What still has to be tidied up nobody needs to watch.
                     let _ = ShowWindow(self.hwnd, SW_HIDE);
@@ -713,14 +769,34 @@ impl App {
     pub fn restyle(&mut self) {
         let t = Theme::load(self.s.text("theme"));
         self.ui.animate = self.s.yes("animations") && animations_wanted();
-        if t != self.t {
-            window::dress(self.hwnd, t.dark);
-            self.t = t;
-        }
+        self.glass = window::dress(self.hwnd, t.dark, self.s.yes("glass") && !t.contrast);
+        self.t = t;
+        self.shape_due = true;
+        self.dirty = true;
+    }
+
+    /// The buttons go soon after the mouse has gone.
+    fn mouse_gone(&mut self) {
+        self.last_mouse = self.last_mouse.min(Instant::now() - Duration::from_millis(1700));
         self.dirty = true;
     }
 
     fn ui_at_frame(&mut self, w: WPARAM) -> (f32, f32) {
+        unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            // Windows also says it when only something under the mouse has changed.
+            if std::mem::replace(&mut self.frame_mouse, (p.x, p.y)) != (p.x, p.y) {
+                self.last_mouse = Instant::now();
+            }
+            let mut t = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: self.hwnd,
+                ..Default::default()
+            };
+            let _ = TrackMouseEvent(&mut t);
+        }
         let n = match w.0 as u32 {
             HTCLOSE => 0.5,
             HTMAXBUTTON => 1.5,
@@ -732,15 +808,6 @@ impl App {
             }
         };
         let (x, y) = (self.size.0 as f32 / self.scale() - n * BUTTON, 12.0);
-        unsafe {
-            let mut t = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE | TME_NONCLIENT,
-                hwndTrack: self.hwnd,
-                ..Default::default()
-            };
-            let _ = TrackMouseEvent(&mut t);
-        }
         self.ui.moved(x, y);
         self.dirty = true;
         (x, y)
@@ -996,7 +1063,12 @@ impl App {
             return self.trouble(self.turn, "Videos and sounds can't be played", why);
         };
         self.kind = kind;
-        let v = VideoView::new(p, path, kind, &self.s);
+        let known = self.video_size.take().filter(|k| k.0 == path);
+        if kind == Kind::Video && known.is_none() {
+            ask_video_size(path);
+        }
+        let mut v = VideoView::new(p, path, kind, &self.s);
+        v.guess = known.map(|k| k.1);
         self.show(Box::new(v));
     }
 
@@ -1032,6 +1104,9 @@ impl App {
         }
         self.view = Some(v);
         self.pending = None;
+        // Not under a hand that is about to click again.
+        self.shape_due = !(self.ui.inside && self.ui.hot != 0 && self.shown);
+        self.shape = self.view.as_ref().and_then(|v| v.shape());
         self.dirty = true;
         self.disk_facts = None;
         if self.slides.is_some() {
@@ -1057,6 +1132,7 @@ impl App {
                     && self.quick_turn == self.turn
                 {
                     v.sharpen(p);
+                    self.shape_due = true;
                     return self.disk_facts = None;
                 }
                 let mut v = PictureView::new(p, false);
@@ -1251,10 +1327,10 @@ impl App {
         self.ui.moved(x, y);
         if self.pressed {
             if let Some((gx, gy)) = self.drag_out {
-                if (px - gx).abs() + (py - gy).abs() > 12 {
+                if (px - gx).abs() + (py - gy).abs() > 6 {
                     self.drag_out = None;
                     self.pressed = false;
-                    self.drag_file();
+                    if window::mods().ctrl { self.drag_file() } else { self.drag_window() }
                 }
             } else if let Some(v) = &mut self.view {
                 v.drag(x, y);
@@ -1292,8 +1368,7 @@ impl App {
             self.pressed = false;
             self.run(Cmd::FullScreen);
         }
-        let whole =
-            self.view.as_mut().and_then(|v| v.as_any().downcast_ref::<PictureView>()).is_some_and(|v| !v.is_zoomed());
+        let whole = self.fits().is_some();
         self.drag_out = (whole && n == 1 && !self.full.on.get()).then_some((px, py));
     }
 
@@ -1309,7 +1384,20 @@ impl App {
         self.dirty = true;
     }
 
-    /// Pull a picture out of the window and let it go in a message or a folder.
+    /// There is no title bar to take it by, so the whole picture is one.
+    fn drag_window(&mut self) {
+        unsafe {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            let _ = ReleaseCapture();
+            let at = LPARAM((p.y as i16 as isize) << 16 | (p.x as u16 as isize));
+            // Not sent: Windows holds on to it until the hand lets go, and this program has to go on drawing.
+            let _ = PostMessageW(Some(self.hwnd), WM_NCLBUTTONDOWN, WPARAM(HTCAPTION as usize), at);
+        }
+        self.ui.cancel();
+    }
+
+    /// With Ctrl: pull a picture out of the window and let it go in a message or a folder.
     fn drag_file(&mut self) {
         let Some(p) = self.path.clone() else { return };
         unsafe {
@@ -1496,7 +1584,8 @@ impl App {
     }
 
     fn cursor(&self) -> Cursor {
-        let hidden = self.full.on.get()
+        let hidden = (self.full.on.get() || self.over())
+            && self.s.text("bar") == "rests"
             && self.last_mouse.elapsed().as_millis() > 2000
             && self.menu.is_none()
             && self.question.is_none()
@@ -1563,6 +1652,7 @@ impl App {
                 self.slides = None;
                 self.full.set(self.hwnd, !self.full.on.get());
                 self.last_mouse = Instant::now() - Duration::from_millis(1200);
+                self.shape_due = true;
             }
             Cmd::Close => unsafe {
                 let _ = PostMessageW(Some(self.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1787,8 +1877,74 @@ impl App {
 
     // -------------------------------------------------------- the picture of the window
 
+    /// The picture goes up to the edges, and the title lies over it.
+    fn over(&self) -> bool {
+        !self.info && !self.full.on.get() && self.view.as_ref().is_some_and(|v| v.shape().is_some())
+    }
+
+    /// The shape of what is shown, if all of it can be seen.
+    fn fits(&mut self) -> Option<Shape> {
+        let v = self.view.as_mut()?;
+        let s = v.shape().filter(|s| s.w > 0.0)?;
+        let v = v.as_any();
+        let zoomed = v.downcast_ref::<PictureView>().is_some_and(|v| v.is_zoomed())
+            || v.downcast_ref::<VideoView>().is_some_and(|v| v.is_zoomed());
+        (!zoomed).then_some(s)
+    }
+
+    /// Where the person put the window, also when they moved it after it took the shape of a picture.
+    fn own_place(&self) -> Option<RECT> {
+        let (own, set) = self.own?;
+        let now = window::outer(self.hwnd);
+        let size = |r: &RECT| (r.right - r.left, r.bottom - r.top);
+        if size(&now) != size(&set) {
+            return Some(now);
+        }
+        let (dx, dy) = (now.left - set.left, now.top - set.top);
+        Some(RECT { left: own.left + dx, top: own.top + dy, right: own.right + dx, bottom: own.bottom + dy })
+    }
+
+    /// The window takes the shape of a picture or a video, and its own again for everything else.
+    fn take_shape(&mut self) {
+        let shape = self.view.as_ref().and_then(|v| v.shape());
+        // It was turned, or a video has said how large it is.
+        if shape != self.shape && self.pending.is_none() {
+            self.shape = shape;
+            self.shape_due = true;
+        }
+        if !self.shape_due || self.held || self.pressed || self.full.on.get() || self.was_max {
+            return;
+        }
+        // A video that has not said yet how large it is.
+        if self.view.is_none() || shape.is_some_and(|s| s.w == 0.0) {
+            return;
+        }
+        self.shape_due = false;
+        if !window::is_free(self.hwnd) {
+            self.own = None;
+            return;
+        }
+        let own = self.own_place();
+        match shape.filter(|_| self.s.yes("window-fits") && !self.info) {
+            Some(s) => {
+                let own = own.unwrap_or_else(|| window::outer(self.hwnd));
+                window::take_shape(self.hwnd, s, own);
+                self.own = Some((own, window::outer(self.hwnd)));
+            }
+            None => {
+                self.own = None;
+                if let Some(r) = own {
+                    let f = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                    unsafe {
+                        let _ = SetWindowPos(self.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, f);
+                    }
+                }
+            }
+        }
+    }
+
     fn area(&self, w: f32, h: f32) -> Rect {
-        let top = if self.full.on.get() { 0.0 } else { TITLE_BAR };
+        let top = if self.full.on.get() || self.over() { 0.0 } else { TITLE_BAR };
         let side = if self.info && self.path.is_some() && w > 560.0 { 280.0 } else { 0.0 };
         rect(0.0, top, w - side, (h - top).max(1.0))
     }
@@ -1827,6 +1983,7 @@ impl App {
 
     pub fn try_paint(&mut self, show: bool) -> Result<Option<Vec<u8>>> {
         let begun = Instant::now();
+        self.take_shape();
         let (w, h) = window::client(self.hwnd);
         self.dirty = false;
         self.next = None;
@@ -1852,6 +2009,16 @@ impl App {
         let mut asked = vec![];
         let hole = self.view.as_ref().is_some_and(|v| v.has_hole());
         let page = self.t.page;
+        let over = self.over();
+        let dark = self.full.on.get() && matches!(self.kind, Kind::Picture | Kind::Video);
+        // Words are read on a plain ground. Around a picture, and in an empty window, the glass can be seen.
+        let ground = if dark && !self.t.contrast {
+            BLACK
+        } else if self.glass && !self.info && (over || self.path.is_none()) {
+            page.alpha(0.3)
+        } else {
+            page
+        };
         if hole {
             if area.y > 0.0 {
                 p.fill(rect(0.0, 0.0, whole.w, area.y), page);
@@ -1860,17 +2027,16 @@ impl App {
                 p.fill(rect(area.right(), 0.0, whole.w - area.right(), whole.h), page);
             }
         } else {
-            let dark = self.full.on.get() && matches!(self.kind, Kind::Picture | Kind::Video);
-            p.fill(whole, if dark && !self.t.contrast { BLACK } else { page });
+            p.replace(ground);
         }
         let video = matches!(self.kind, Kind::Video | Kind::Picture);
         // Does anybody need the buttons?
         let rests = self.last_mouse.elapsed().as_millis() > 2000;
-        let over = self.ui.hot != 0;
+        let on_it = self.ui.hot != 0;
         let hides = self.view.as_ref().is_some_and(|v| v.hides_bar()) && self.s.text("bar") == "rests" && video;
         let want = !hides
             || !rests
-            || (over && !self.full.on.get())
+            || (on_it && !self.full.on.get())
             || self.menu.is_some()
             || self.ui.ring
             || self.ui.active != 0;
@@ -1885,6 +2051,8 @@ impl App {
             cmds: &mut asked,
             bar,
             full: self.full.on.get(),
+            over,
+            ground,
         };
         let mut again: Option<f64> = None;
         if let Some(v) = &mut self.view {
@@ -1901,8 +2069,19 @@ impl App {
             again = Some(again.unwrap_or(0.1).min(0.1));
         }
         let Stage { mut pen, cmds, .. } = st;
-        // The title bar
+        // The title bar. Over a picture it comes and goes with the other buttons.
+        let light = t.over();
+        if over {
+            pen.p.opacity.set(bar);
+            pen.t = &light;
+            if t.contrast {
+                pen.p.fill(rect(0.0, 0.0, whole.w, TITLE_BAR), page);
+            } else if bar > 0.0 {
+                pen.p.shade(rect(0.0, 0.0, whole.w, 72.0), 0.6);
+            }
+        }
         if !self.full.on.get() {
+            let t = pen.t;
             title_buttons(&mut pen, self.hwnd, whole.w, 3, self.active);
             let x = 12.0;
             let name = title;
@@ -1921,6 +2100,8 @@ impl App {
                 pen.p.text(pen.g, &count, SMALL, rect(x + nw + 12.0, 0.0, cw, TITLE_BAR), Align::Left, t.quiet);
             }
         }
+        pen.p.opacity.set(1.0);
+        pen.t = &t;
         if area.right() < whole.w {
             let r = rect(area.right(), area.y, whole.w - area.right(), area.h);
             if self.disk_facts.as_ref().map(|f| &f.0) != self.path.as_ref() {

@@ -504,6 +504,20 @@ impl Painter {
         unsafe { self.dc.FillRectangle(&r.d2d(), self.ink(c)) }
     }
 
+    /// Takes away what is there, within the clip. Unlike `fill`, which lies over it.
+    pub fn replace(&self, c: Color) {
+        unsafe { self.dc.Clear(Some(&D2D1_COLOR_F { r: c.r, g: c.g, b: c.b, a: c.a })) }
+    }
+
+    /// Dark at the top and nothing at the bottom, so that white words can be read over any picture.
+    pub fn shade(&self, r: Rect, most: f32) {
+        let n = r.h as i32;
+        for i in 0..n {
+            let left = 1.0 - i as f32 / n as f32;
+            self.fill(rect(r.x, r.y + i as f32, r.w, 1.0), crate::theme::BLACK.alpha(most * left * left));
+        }
+    }
+
     pub fn round(&self, r: Rect, radius: f32, c: Color) {
         let shape = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
         unsafe { self.dc.FillRoundedRectangle(&shape, self.ink(c)) }

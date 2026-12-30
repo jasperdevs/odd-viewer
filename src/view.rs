@@ -2,6 +2,7 @@
 
 use crate::gfx::*;
 use crate::settings::Settings;
+use crate::theme::Color;
 use crate::ui::*;
 use std::path::PathBuf;
 use windows::Win32::Foundation::HWND;
@@ -100,6 +101,10 @@ pub struct Stage<'a> {
     /// How much of the bar can be seen, from 0 to 1.
     pub bar: f32,
     pub full: bool,
+    /// The picture goes to the edges of the window, and everything else lies over it.
+    pub over: bool,
+    /// What is behind a picture that does not fill the window.
+    pub ground: Color,
 }
 
 pub const BAR: f32 = 40.0;
@@ -114,7 +119,8 @@ impl Stage<'_> {
             w,
             height,
         );
-        self.pen.p.round(r, 8.0, self.pen.t.popup);
+        let seen = if self.over && !self.pen.t.contrast { 0.86 } else { 1.0 };
+        self.pen.p.round(r, 8.0, self.pen.t.popup.alpha(seen));
         if self.pen.t.contrast {
             self.pen.p.outline(r, 8.0, 1.0, self.pen.t.line);
         }
@@ -219,6 +225,13 @@ pub struct Mods {
     pub alt: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub w: f32,
+    pub h: f32,
+    pub grows: bool,
+}
+
 pub trait View {
     fn paint(&mut self, st: &mut Stage);
     fn bar(&mut self, st: &mut Stage);
@@ -258,6 +271,10 @@ pub trait View {
     /// The picture lies under the window and not in it.
     fn has_hole(&self) -> bool {
         false
+    }
+    /// For what fills the window up to its edges: its size in points, and whether it may be made larger than that.
+    fn shape(&self) -> Option<Shape> {
+        None
     }
     fn as_any(&mut self) -> &mut dyn std::any::Any;
 }

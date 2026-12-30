@@ -32,11 +32,95 @@ pub fn client(hwnd: HWND) -> (u32, u32) {
     ((r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32)
 }
 
-pub fn dress(hwnd: HWND, dark: bool) {
+/// Dark or light, without a line around it. With `glass` what is behind the window shines through where nothing is
+/// drawn. Says whether this Windows can do that.
+pub fn dress(hwnd: HWND, dark: bool, glass: bool) -> bool {
     let on = BOOL::from(dark);
     unsafe {
+        let none = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &none as *const _ as *const _, 4);
+        let what = if glass { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+        let done = DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &what as *const _ as *const _, 4).is_ok();
         let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
         let _ = DwmExtendFrameIntoClientArea(hwnd, &MARGINS { cyTopHeight: 1, ..Default::default() });
+        glass && done
+    }
+}
+
+pub fn outer(hwnd: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    r
+}
+
+/// Free to take another size: not maximized, not minimized, and not put beside another window.
+pub fn is_free(hwnd: HWND) -> bool {
+    unsafe { !IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool() && !IsWindowArranged(hwnd).as_bool() }
+}
+
+/// The smallest that the buttons still fit into.
+const LEAST: (f32, f32) = (420.0, 300.0);
+
+/// How large the inside of a window has to be for a picture, when the person made it as large as `own`.
+/// Every picture gets about the same area, so that a tall one is not much smaller than a wide one.
+pub fn inside_for(shape: crate::view::Shape, own: (f32, f32), most: (f32, f32), s: f32) -> (i32, i32) {
+    let (w, h) = (shape.w.max(1.0), shape.h.max(1.0));
+    let mut k = (own.0 * own.1 / (w * h)).sqrt().min(most.0 / w).min(most.1 / h);
+    if !shape.grows {
+        k = k.min(s.max(1.0));
+    }
+    let least = (LEAST.0 * s, LEAST.1 * s);
+    ((w * k).round().max(least.0) as i32, (h * k).round().max(least.1) as i32)
+}
+
+/// Makes the window as large as the picture, around the middle of `own`, the place the person gave it.
+pub fn take_shape(hwnd: HWND, shape: crate::view::Shape, own: RECT) {
+    let now = outer(hwnd);
+    let (cw, ch) = client(hwnd);
+    let edge = (now.right - now.left - cw as i32, now.bottom - now.top - ch as i32);
+    unsafe {
+        let mut m = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromRect(&own, MONITOR_DEFAULTTONEAREST), &mut m);
+        let r = m.rcWork;
+        let most = ((r.right - r.left) as f32 * 0.94, (r.bottom - r.top) as f32 * 0.94);
+        let inside = ((own.right - own.left - edge.0) as f32, (own.bottom - own.top - edge.1) as f32);
+        let (w, h) = inside_for(shape, inside, most, scale(hwnd));
+        let (w, h) = (w + edge.0, h + edge.1);
+        let x = ((own.left + own.right - w) / 2).min(r.right - w).max(r.left - edge.0 / 2);
+        let y = ((own.top + own.bottom - h) / 2).min(r.bottom - h).max(r.top);
+        let to = RECT { left: x, top: y, right: x + w, bottom: y + h };
+        if to != now {
+            let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        }
+    }
+}
+
+/// While you pull at an edge, the window keeps the shape of the picture.
+pub fn keep_shape(hwnd: HWND, side: u32, r: &mut RECT, shape: crate::view::Shape) {
+    let now = outer(hwnd);
+    let (cw, ch) = client(hwnd);
+    let edge = (now.right - now.left - cw as i32, now.bottom - now.top - ch as i32);
+    let s = scale(hwnd);
+    let by = shape.w / shape.h;
+    let (mut w, mut h) = ((r.right - r.left - edge.0) as f32, (r.bottom - r.top - edge.1) as f32);
+    let from_height = matches!(side, WMSZ_TOP | WMSZ_BOTTOM);
+    if from_height {
+        w = h * by;
+    }
+    w = w.max(LEAST.0 * s).max(LEAST.1 * s * by);
+    h = w / by;
+    let (w, h) = (w.round() as i32 + edge.0, h.round() as i32 + edge.1);
+    if matches!(side, WMSZ_LEFT | WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT) {
+        r.left = r.right - w;
+    } else {
+        r.right = r.left + w;
+    }
+    if matches!(side, WMSZ_TOP | WMSZ_TOPLEFT | WMSZ_TOPRIGHT) {
+        r.top = r.bottom - h;
+    } else {
+        r.bottom = r.top + h;
     }
 }
 
@@ -143,7 +227,8 @@ impl Full {
         }
     }
 
-    pub fn placement(&self, hwnd: HWND) -> String {
+    /// `own` is where the person put it, if it has the shape of a picture at the moment.
+    pub fn placement(&self, hwnd: HWND, own: Option<RECT>) -> String {
         let mut p = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
         if self.on.get() {
             p = self.before.get();
@@ -152,7 +237,13 @@ impl Full {
                 let _ = GetWindowPlacement(hwnd, &mut p);
             }
         }
-        let r = p.rcNormalPosition;
+        let mut r = p.rcNormalPosition;
+        if let Some(own) = own.filter(|_| !self.on.get() && is_free(hwnd)) {
+            // The two are not counted from the same corner when the taskbar is at the top or left.
+            let now = outer(hwnd);
+            let (dx, dy) = (r.left - now.left, r.top - now.top);
+            r = RECT { left: own.left + dx, top: own.top + dy, right: own.right + dx, bottom: own.bottom + dy };
+        }
         let max = p.showCmd == SW_SHOWMAXIMIZED.0 as u32;
         format!("{} {} {} {} {}", r.left, r.top, r.right - r.left, r.bottom - r.top, max as u8)
     }
@@ -240,5 +331,27 @@ pub fn screen_profile(hwnd: HWND) -> Option<Vec<u8>> {
         let ok = GetICMProfileW(dc, &mut n, Some(PWSTR(name.as_mut_ptr()))).as_bool();
         ReleaseDC(Some(hwnd), dc);
         ok.then(|| std::fs::read(String::from_utf16_lossy(&name[..n.saturating_sub(1) as usize])).ok()).flatten()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::view::Shape;
+
+    #[test]
+    fn a_window_takes_the_shape_of_the_picture() {
+        let (own, most) = ((1200.0, 800.0), (1800.0, 950.0));
+        let of = |w, h, grows| inside_for(Shape { w, h, grows }, own, most, 1.0);
+        // The same shape as the window, and larger than it.
+        assert_eq!(of(6000.0, 4000.0, false), (1200, 800));
+        // A tall one gets the height there is.
+        assert_eq!(of(3000.0, 4000.0, false), (713, 950));
+        // A small picture is not blown up, but a small video is.
+        assert_eq!(of(600.0, 400.0, false), (600, 400));
+        assert_eq!(of(600.0, 400.0, true), (1200, 800));
+        // There is always room for the buttons.
+        assert_eq!(of(16.0, 16.0, false), (420, 300));
+        assert_eq!(of(70000.0, 10.0, false), (1800, 300));
     }
 }

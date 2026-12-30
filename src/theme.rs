@@ -166,6 +166,11 @@ impl Theme {
         t
     }
 
+    /// For words that lie over a picture, whatever look the rest has.
+    pub fn over(&self) -> Theme {
+        if self.contrast { self.clone() } else { Theme { text: WHITE, quiet: rgb(0xd8d8d8), ..Theme::dark() } }
+    }
+
     fn dark() -> Theme {
         Theme {
             dark: true,

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub const ALL: &[(&str, &str, &[&str])] = &[
     ("theme", "system", &["system", "light", "dark"]),
     ("animations", "yes", &["yes", "no"]),
+    ("window-fits", "yes", &["yes", "no"]),
+    ("glass", "yes", &["yes", "no"]),
     ("bar", "rests", &["rests", "always"]),
     ("one-window", "no", &["yes", "no"]),
     ("around", "yes", &["yes", "no"]),

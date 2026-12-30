@@ -313,6 +313,70 @@ pub fn time_words(seconds: f64) -> String {
     }
 }
 
+/// MKV and WebM are boxes in boxes: a name, a length, and what is inside. Windows does not know all of them.
+fn matroska_size(b: &[u8]) -> Option<(f32, f32)> {
+    // The first bit that is set says how many bytes a number has.
+    fn number(b: &[u8], at: &mut usize, keep: bool) -> Option<u64> {
+        let first = *b.get(*at)?;
+        let n = first.leading_zeros() as usize + 1;
+        let rest = b.get(*at + 1..*at + n).filter(|_| n <= 8)?;
+        let start = if keep { first as u64 } else { first as u64 & ((1u64 << (8 - n)) - 1) };
+        *at += n;
+        Some(rest.iter().fold(start, |v, c| v << 8 | *c as u64))
+    }
+    fn walk(b: &[u8], deep: u8, found: &mut [u64; 4]) {
+        let mut at = 0;
+        while let (Some(name), Some(long)) = (number(b, &mut at, true), number(b, &mut at, false)) {
+            // A box may go on past what was read, or not say where it ends.
+            let end = at.saturating_add(long.min(b.len() as u64) as usize).min(b.len());
+            let inside = &b[at..end];
+            let which = match name {
+                0x1853_8067 | 0x1654_ae6b | 0xae | 0xe0 if deep < 4 => {
+                    walk(inside, deep + 1, found);
+                    None
+                }
+                0xb0 => Some(0),
+                0xba => Some(1),
+                0x54b0 => Some(2),
+                0x54ba => Some(3),
+                _ => None,
+            };
+            if let Some(i) = which.filter(|i| found[*i] == 0) {
+                found[i] = inside.iter().take(8).fold(0, |v, c| v << 8 | *c as u64);
+            }
+            if found[1] > 0 && name == 0xe0 {
+                return;
+            }
+            at = end;
+        }
+    }
+    let mut f = [0; 4];
+    walk(b, 0, &mut f);
+    // The second pair is the shape it is shown in, if that is another one.
+    let (w, h) = if f[2] > 0 && f[3] > 0 { (f[2], f[3]) } else { (f[0], f[1]) };
+    (w > 0 && h > 0 && w < 100_000 && h < 100_000).then_some((w as f32, h as f32))
+}
+
+/// How large a video is when it is shown. Windows reads that from the file long before a player has started.
+pub fn video_size(path: &Path) -> Option<(f32, f32)> {
+    if matches!(ends_with(path).as_str(), "mkv" | "webm") {
+        return matroska_size(&head(path, 1 << 18).ok()?);
+    }
+    use windows::Win32::Foundation::PROPERTYKEY;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::PropertiesSystem::*;
+    let key = |pid| PROPERTYKEY { fmtid: GUID::from_u128(0x64440491_4c8b_11d1_8b70_080036b11a03), pid };
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let s: IPropertyStore =
+            SHGetPropertyStoreFromParsingName(&HSTRING::from(path.as_os_str()), None, GPS_DEFAULT).ok()?;
+        let number = |pid| s.GetValue(&key(pid)).ok().and_then(|v| u32::try_from(&v).ok());
+        let (w, h) = (number(3)? as f32, number(4)? as f32);
+        let turned = number(42).unwrap_or(0) % 180 == 90;
+        (w > 0.0 && h > 0.0).then_some(if turned { (h, w) } else { (w, h) })
+    }
+}
+
 /// In the way the person set it up in Windows.
 pub fn date_words(t: std::time::SystemTime) -> String {
     use windows::Win32::Globalization::*;
@@ -690,5 +754,29 @@ pub fn shell_picture(path: &Path, size: i32) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
         Some((w as u32, h as u32, out))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_size_of_an_mkv_is_read() {
+        let mut b = vec![0x1a, 0x45, 0xdf, 0xa3, 0x80];
+        b.extend([0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]);
+        b.extend([0x16, 0x54, 0xae, 0x6b, 0x8c, 0xae, 0x8a]);
+        b.extend([0xe0, 0x88, 0xb0, 0x82, 0x0a, 0x00, 0xba, 0x82, 0x05, 0xa0]);
+        assert_eq!(matroska_size(&b), Some((2560.0, 1440.0)));
+        // Cut off or damaged anywhere, it may say nothing or something else, but it never fails.
+        for n in 0..b.len() {
+            matroska_size(&b[..n]);
+            for x in 0..=255 {
+                let mut d = b.clone();
+                d[n] = x;
+                matroska_size(&d);
+            }
+        }
+        matroska_size(&[0xae, 0xff].repeat(50_000));
     }
 }

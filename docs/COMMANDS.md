@@ -104,6 +104,8 @@ An open window takes the change over when you go back to it.
 Names and what they can be:
   theme         system, light, dark
   animations    yes, no
+  window-fits   yes, no
+  glass         yes, no
   bar           rests, always
   one-window    yes, no
   around        yes, no

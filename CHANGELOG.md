@@ -2,6 +2,14 @@
 
 ## Next
 
+### New
+
+- Photos and videos fill the whole window, without a title bar or a border
+- The buttons and the name lie over the picture, and go away when the mouse rests or leaves
+- The window takes the shape of each picture and video, also when you turn it
+- Take a picture or video anywhere to move the window. With Ctrl you pull the file out
+- Around a small picture, what is behind the window shines through
+
 ### Fixed
 
 - A file in an archive without a date no longer says 1969
