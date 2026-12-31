@@ -45,6 +45,7 @@ jobs:
           cargo clippy --all-targets --locked --profile trial -- -D warnings
           cargo test --locked --profile trial
           # The same tests again on other PCs, below.
+          cargo build --locked --profile trial --bin command
           mkdir -p tests
           cp "$(ls -t target/trial/deps/odd_viewer-*.exe | head -1)" tests/tests.exe
           cp target/trial/command.exe tests/
