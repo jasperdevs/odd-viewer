@@ -43,6 +43,11 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
+/// Is this a run that nobody sees?
+pub fn is_test() -> bool {
+    std::env::args_os().nth(1).is_some_and(|a| a == "--test")
+}
+
 /// Draw again soon. Can be called from everywhere.
 pub fn wake() {
     let w = WINDOW.load(Ordering::SeqCst);
@@ -591,6 +596,7 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
         if let Some(app) = APP.with(|a| a.borrow_mut().take()) {
             drop(app);
         }
+        crate::archive::finish();
         crate::archive::tidy(true);
         Ok(())
     }

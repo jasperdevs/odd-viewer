@@ -68,6 +68,9 @@ pub enum Cmd {
     Tab(crate::tabs::TabCmd),
     /// Everything in an archive, into a folder beside it.
     Extract,
+    /// One file or folder of it, by its name in there.
+    ExtractOne(String),
+    StopExtract,
     /// All photos and videos of the folder at once, and back.
     Gallery,
     /// One of them.

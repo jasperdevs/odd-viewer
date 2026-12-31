@@ -274,23 +274,7 @@ impl PdfView {
     }
 
     fn locked(&mut self, st: &mut Stage) {
-        let a = st.area;
-        let t = st.pen.t;
-        let w = 320f32.min(a.w - 32.0);
-        let x = (a.x + (a.w - w) / 2.0).round();
-        let y = (a.y + a.h * 0.36).round();
-        st.pen.p.text(st.pen.g, "This file is locked", SUBTITLE, rect(a.x, y, a.w, 28.0), Align::Center, t.text);
-        let words = if self.wrong { "That is not the password. Try again." } else { "Type its password to open it." };
-        st.pen.p.text(st.pen.g, words, TEXT, rect(a.x, y + 32.0, a.w, 20.0), Align::Center, t.quiet);
-        let f = rect(x, y + 68.0, w - 104.0, 32.0);
-        if !self.trying && !self.focused {
-            self.focused = true;
-            st.pen.ui.focus = id("password");
-            st.pen.ui.again = true;
-        }
-        let enter = st.pen.field("password", &mut self.lock, f, "Password").enter;
-        let press = st.pen.button("unlock", "Open", rect(f.right() + 8.0, f.y, 96.0, 32.0), true);
-        if (enter || press) && !self.trying && !self.lock.text.is_empty() {
+        if crate::views::ask_password(st, &mut self.lock, self.wrong, self.trying, &mut self.focused) {
             self.trying = true;
             let (path, word) = (self.path.clone(), self.lock.text.clone());
             std::thread::spawn(move || {

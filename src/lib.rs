@@ -30,6 +30,7 @@ pub mod terminal;
 mod testing;
 mod theme;
 mod ui;
+mod unpack;
 mod update;
 mod view;
 mod views;

@@ -14,12 +14,16 @@ pub mod pdf;
 pub mod picture;
 pub mod readable;
 pub mod settings;
+pub mod small;
 pub mod text;
 pub mod video;
 
 use crate::app::App;
 use crate::files::{self, Kind};
+use crate::gfx::*;
 use crate::picture::decode::why;
+use crate::ui::{Field, id};
+use crate::view::Stage;
 use crate::view::View;
 use std::path::Path;
 
@@ -82,4 +86,25 @@ pub fn load(path: &Path, kind: Kind, how: As) -> Made {
         (_, Kind::Archive) => ready(list::ListView::archive(path)?),
         _ => ready(other::Other::new(path, files::type_words(path))),
     }
+}
+
+/// Asks for the password of a file. Says yes when there is one to try.
+pub fn ask_password(st: &mut Stage, f: &mut Field, wrong: bool, trying: bool, asked: &mut bool) -> bool {
+    let a = st.area;
+    let t = st.pen.t;
+    let w = 320f32.min(a.w - 32.0);
+    let x = (a.x + (a.w - w) / 2.0).round();
+    let y = (a.y + a.h * 0.36).round();
+    st.pen.p.text(st.pen.g, "This file is locked", SUBTITLE, rect(a.x, y, a.w, 28.0), Align::Center, t.text);
+    let words = if wrong { "That is not the password. Try again." } else { "Type its password to open it." };
+    st.pen.p.text(st.pen.g, words, TEXT, rect(a.x, y + 32.0, a.w, 20.0), Align::Center, t.quiet);
+    let r = rect(x, y + 68.0, w - 104.0, 32.0);
+    if !trying && !*asked {
+        *asked = true;
+        st.pen.ui.focus = id("password");
+        st.pen.ui.again = true;
+    }
+    let enter = st.pen.field("password", f, r, "Password").enter;
+    let press = st.pen.button("unlock", "Open", rect(r.right() + 8.0, r.y, 96.0, 32.0), true);
+    (enter || press) && !trying && !f.text.is_empty()
 }

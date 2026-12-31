@@ -36,6 +36,7 @@ You can put your own build of both libraries in their place.
 |---|---|
 | [adler2](https://github.com/oyvindln/adler2) 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | [adler32furious](https://github.com/srijs/adler32furious) 0.1.2 | MIT OR Apache-2.0 |
+| [aes](https://github.com/RustCrypto/block-ciphers) 0.9.4 | MIT OR Apache-2.0 |
 | [aho-corasick](https://github.com/BurntSushi/aho-corasick) 1.1.5 | Unlicense OR MIT |
 | [alloc-no-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib) 2.0.4 | BSD-3-Clause |
 | [alloc-stdlib](https://github.com/dropbox/rust-alloc-no-stdlib) 0.2.4 | BSD-3-Clause |
@@ -48,6 +49,8 @@ You can put your own build of both libraries in their place.
 | [bit_field](https://github.com/phil-opp/rust-bit-field) 0.10.4 | MIT OR Apache-2.0 |
 | [bitflags](https://github.com/bitflags/bitflags) 2.13.3 | MIT OR Apache-2.0 |
 | [block-buffer](https://github.com/RustCrypto/utils) 0.10.4 | MIT OR Apache-2.0 |
+| [block-buffer](https://github.com/RustCrypto/utils) 0.12.3 | MIT OR Apache-2.0 |
+| [block-padding](https://github.com/RustCrypto/utils) 0.4.2 | MIT OR Apache-2.0 |
 | [brotli-decompressor](https://github.com/dropbox/rust-brotli-decompressor) 5.0.3 | BSD-3-Clause or MIT |
 | [bumpalo](https://github.com/fitzgen/bumpalo) 3.20.4 | MIT OR Apache-2.0 |
 | [bytemuck](https://github.com/Lokathor/bytemuck) 1.25.2 | Zlib OR Apache-2.0 OR MIT |
@@ -56,13 +59,18 @@ You can put your own build of both libraries in their place.
 | [byteorder-lite](https://github.com/image-rs/byteorder-lite) 0.1.0 | Unlicense OR MIT |
 | [bytes](https://github.com/tokio-rs/bytes) 1.12.2 | MIT |
 | [calamine](https://github.com/tafia/calamine) 0.41.0 | MIT |
+| [cbc](https://github.com/RustCrypto/block-modes) 0.2.1 | MIT OR Apache-2.0 |
 | [cfb](https://github.com/mdsteele/rust-cfb) 0.17.0 | MIT |
 | [cfg-if](https://github.com/rust-lang/cfg-if) 1.0.5 | MIT OR Apache-2.0 |
 | [chacha20](https://github.com/RustCrypto/stream-ciphers) 0.10.2 | MIT OR Apache-2.0 |
+| [cipher](https://github.com/RustCrypto/traits) 0.5.3 | MIT OR Apache-2.0 |
+| [cmov](https://github.com/RustCrypto/utils) 0.5.4 | Apache-2.0 OR MIT |
 | [codepage](https://github.com/hsivonen/codepage) 0.1.3 | Apache-2.0 OR MIT |
 | [color_quant](https://github.com/image-rs/color_quant.git) 1.1.0 | MIT |
+| [const-oid](https://github.com/RustCrypto/formats) 0.10.3 | Apache-2.0 OR MIT |
 | [constant_time_eq](https://codeberg.org/cesarb/constant_time_eq) 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 |
 | [core_detect](https://github.com/thomcc/core_detect) 1.0.0 | MIT or Apache-2.0 |
+| [cpubits](https://github.com/RustCrypto/utils) 0.1.1 | MIT OR Apache-2.0 |
 | [cpufeatures](https://github.com/RustCrypto/utils) 0.2.17 | MIT OR Apache-2.0 |
 | [cpufeatures](https://github.com/RustCrypto/utils) 0.3.2 | MIT OR Apache-2.0 |
 | [crc32fast](https://github.com/srijs/rust-crc32fast) 1.5.6 | MIT OR Apache-2.0 |
@@ -70,11 +78,14 @@ You can put your own build of both libraries in their place.
 | [crossbeam-epoch](https://github.com/crossbeam-rs/crossbeam) 0.9.21 | MIT OR Apache-2.0 |
 | [crossbeam-utils](https://github.com/crossbeam-rs/crossbeam) 0.8.23 | MIT OR Apache-2.0 |
 | [crypto-common](https://github.com/RustCrypto/traits) 0.1.7 | MIT OR Apache-2.0 |
+| [crypto-common](https://github.com/RustCrypto/traits) 0.2.2 | MIT OR Apache-2.0 |
+| [ctutils](https://github.com/RustCrypto/utils) 0.4.9 | Apache-2.0 OR MIT |
 | [data-url](https://github.com/servo/rust-url) 0.3.2 | MIT OR Apache-2.0 |
 | [debug_unsafe](https://github.com/RoDmitry/debug_unsafe) 0.1.4 | MIT OR Apache-2.0 |
 | [deflate64](https://github.com/anatawa12/deflate64-rs) 0.1.12 | MIT |
 | [derivative](https://github.com/mcarton/rust-derivative) 2.2.0 | MIT or Apache-2.0 |
 | [digest](https://github.com/RustCrypto/traits) 0.10.7 | MIT OR Apache-2.0 |
+| [digest](https://github.com/RustCrypto/traits) 0.11.3 | MIT OR Apache-2.0 |
 | [displaydoc](https://github.com/yaahc/displaydoc) 0.2.7 | MIT OR Apache-2.0 |
 | [either](https://github.com/rayon-rs/either) 1.19.0 | MIT OR Apache-2.0 |
 | [encoding_rs](https://github.com/hsivonen/encoding_rs) 0.8.44 | (Apache-2.0 OR MIT) AND BSD-3-Clause |
@@ -106,8 +117,10 @@ You can put your own build of both libraries in their place.
 | [harfrust](https://github.com/harfbuzz/harfrust) 0.16.2 | MIT |
 | [hashbrown](https://github.com/rust-lang/hashbrown) 0.17.2 | MIT OR Apache-2.0 |
 | [hayro-jpeg2000](https://github.com/LaurenzV/hayro) 0.6.0 | Apache-2.0 OR MIT |
+| [hmac](https://github.com/RustCrypto/MACs) 0.13.0 | MIT OR Apache-2.0 |
 | [http](https://github.com/hyperium/http) 1.6.0 | MIT OR Apache-2.0 |
 | [httparse](https://github.com/seanmonstar/httparse) 1.10.1 | MIT OR Apache-2.0 |
+| [hybrid-array](https://github.com/RustCrypto/hybrid-array) 0.4.16 | MIT OR Apache-2.0 |
 | [icu_collections](https://github.com/unicode-org/icu4x) 2.4.0 | Unicode-3.0 |
 | [icu_locale_core](https://github.com/unicode-org/icu4x) 2.4.0 | Unicode-3.0 |
 | [icu_normalizer](https://github.com/unicode-org/icu4x) 2.4.0 | Unicode-3.0 |
@@ -121,6 +134,7 @@ You can put your own build of both libraries in their place.
 | [image-webp](https://github.com/image-rs/image-webp) 0.2.5 | MIT OR Apache-2.0 |
 | [imagesize](https://github.com/Roughsketch/imagesize) 0.15.0 | MIT |
 | [indexmap](https://github.com/indexmap-rs/indexmap) 2.15.0 | Apache-2.0 OR MIT |
+| [inout](https://github.com/RustCrypto/utils) 0.2.6 | MIT OR Apache-2.0 |
 | [itoa](https://github.com/dtolnay/itoa) 1.0.19 | MIT OR Apache-2.0 |
 | [jxl-bitstream](https://github.com/tirr-c/jxl-oxide.git) 1.1.0 | MIT OR Apache-2.0 |
 | [jxl-coding](https://github.com/tirr-c/jxl-oxide.git) 1.0.1 | MIT OR Apache-2.0 |
@@ -141,6 +155,7 @@ You can put your own build of both libraries in their place.
 | [lebe](https://github.com/johannesvollmer/lebe) 0.5.3 | BSD-3-Clause |
 | [litemap](https://github.com/unicode-org/icu4x) 0.8.3 | Unicode-3.0 |
 | [log](https://github.com/rust-lang/log) 0.4.35 | MIT OR Apache-2.0 |
+| [lzma-rust2](https://github.com/hasenbanck/lzma-rust2/) 0.27.0 | Apache-2.0 |
 | [memchr](https://github.com/BurntSushi/memchr) 2.8.4 | Unlicense OR MIT |
 | [memmap2](https://github.com/RazrFalcon/memmap2-rs) 0.9.12 | MIT OR Apache-2.0 |
 | [miniz_oxide](https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide) 0.8.9 | MIT OR Zlib OR Apache-2.0 |
@@ -154,6 +169,7 @@ You can put your own build of both libraries in their place.
 | [normpath](https://github.com/dylni/normpath) 1.5.2 | MIT OR Apache-2.0 |
 | [num-traits](https://github.com/rust-num/num-traits) 0.2.19 | MIT OR Apache-2.0 |
 | [once_cell](https://github.com/matklad/once_cell) 1.21.4 | MIT OR Apache-2.0 |
+| [pbkdf2](https://github.com/RustCrypto/password-hashes) 0.13.0 | MIT OR Apache-2.0 |
 | [percent-encoding](https://github.com/servo/rust-url/) 2.3.2 | MIT OR Apache-2.0 |
 | [pico-args](https://github.com/RazrFalcon/pico-args) 0.5.0 | MIT |
 | [pin-project-lite](https://github.com/taiki-e/pin-project-lite) 0.2.19 | Apache-2.0 OR MIT |
@@ -194,8 +210,11 @@ You can put your own build of both libraries in their place.
 | [serde_core](https://github.com/serde-rs/serde) 1.0.230 | MIT OR Apache-2.0 |
 | [serde_derive](https://github.com/serde-rs/serde) 1.0.230 | MIT OR Apache-2.0 |
 | [serde_json](https://github.com/serde-rs/json) 1.0.157 | MIT OR Apache-2.0 |
+| [sevenz-rust2](https://github.com/hasenbanck/sevenz-rust) 0.30.0 | Apache-2.0 |
 | [sha1](https://github.com/RustCrypto/hashes) 0.10.7 | MIT OR Apache-2.0 |
+| [sha1](https://github.com/RustCrypto/hashes) 0.11.0 | MIT OR Apache-2.0 |
 | [sha2](https://github.com/RustCrypto/hashes) 0.10.9 | MIT OR Apache-2.0 |
+| [sha2](https://github.com/RustCrypto/hashes) 0.11.3 | MIT OR Apache-2.0 |
 | [simd-adler32](https://github.com/mcountryman/simd-adler32) 0.3.10 | MIT |
 | [simdutf8](https://github.com/rusticstuff/simdutf8) 0.1.5 | MIT OR Apache-2.0 |
 | [simplecss](https://github.com/linebender/simplecss) 0.2.2 | Apache-2.0 OR MIT |

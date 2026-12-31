@@ -1,108 +1,43 @@
-//! What is inside an archive. ZIP files are read here. For the others Windows brings a program of its own.
+//! What is inside an archive, and where what is taken out of it lies for a while.
 
-use std::fs::File;
-use std::io::{BufReader, Read, Write};
-use std::os::windows::process::CommandExt;
+use crate::unpack::{Archive, DAMAGED};
+pub use crate::unpack::{Entry, LOCKED, STOPPED, Work, extract, unlock};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Entry {
-    /// With / between the folders, and without one at the end.
-    pub name: String,
-    pub size: u64,
-    pub folder: bool,
-    pub changed: String,
-}
+use std::sync::{Arc, Condvar, Mutex};
 
 /// The pages of a comic are all taken out at once, but not more than this.
 const MOST: u64 = 8 << 30;
 
-const NO_WINDOW: u32 = 0x0800_0000;
-
-fn tar() -> Command {
-    let root = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
-    let mut c = Command::new(PathBuf::from(root).join("System32\\tar.exe"));
-    c.creation_flags(NO_WINDOW).stdin(Stdio::null()).stderr(Stdio::null());
-    c
-}
-
-fn is_zip(path: &Path) -> bool {
-    let mut b = [0; 4];
-    File::open(path).and_then(|mut f| f.read_exact(&mut b)).is_ok() && (&b == b"PK\x03\x04" || &b == b"PK\x05\x06")
-}
-
-fn open_zip(path: &Path) -> Option<zip::ZipArchive<BufReader<File>>> {
-    zip::ZipArchive::new(BufReader::new(File::open(path).ok()?)).ok()
-}
-
 pub fn list(path: &Path) -> Result<Vec<Entry>, String> {
-    let damaged = || crate::picture::decode::DAMAGED.to_string();
-    if is_zip(path) {
-        let mut z = open_zip(path).ok_or_else(damaged)?;
-        let mut out = vec![];
-        for i in 0..z.len() {
-            let Ok(f) = z.by_index_raw(i) else { continue };
-            let changed = f
-                .last_modified()
-                .map(|d| format!("{}-{:02}-{:02} {:02}:{:02}", d.year(), d.month(), d.day(), d.hour(), d.minute()));
-            out.push(Entry {
-                name: f.name().unwrap_or_default().replace('\\', "/").trim_matches('/').to_string(),
-                size: f.size(),
-                folder: f.is_dir(),
-                changed: changed.unwrap_or_default(),
-            });
-        }
-        return Ok(out);
-    }
-    let said = tar().arg("-tvf").arg(path).output().map_err(|_| damaged())?;
-    let text = String::from_utf8_lossy(&said.stdout).into_owned();
-    let out: Vec<Entry> = text.lines().filter_map(line).collect();
-    if !out.is_empty() {
-        return Ok(out);
-    }
-    // One file that is only packed, such as a .gz, is no archive.
-    if let Some(n) = path
-        .file_stem()
-        .filter(|_| matches!(crate::files::ends_with(path).as_str(), "gz" | "bz2" | "xz" | "zst" | "lz" | "lzma"))
-    {
-        return Ok(vec![Entry {
-            name: n.to_string_lossy().into_owned(),
-            size: 0,
-            folder: false,
-            changed: String::new(),
-        }]);
-    }
-    if said.status.success() { Ok(out) } else { Err(damaged()) }
+    Archive::open(path).map(|a| a.all)
 }
 
-/// "-rw-rw-rw-  0 0      0         120 Dec 29 10:21 a folder/readme.md"
-fn line(s: &str) -> Option<Entry> {
-    let mut rest = s;
-    let mut parts = [""; 8];
-    for p in &mut parts {
-        rest = rest.trim_start();
-        let n = rest.find(' ')?;
-        *p = &rest[..n];
-        rest = &rest[n..];
+/// How many are being extracted right now.
+static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Takes everything out, or only one file or folder of it, and then calls `then`. It goes on when the window is closed.
+pub fn start(
+    path: PathBuf,
+    only: Option<String>,
+    work: Arc<Work>,
+    then: impl FnOnce(Result<PathBuf, String>) + Send + 'static,
+) {
+    *BUSY.0.lock().unwrap() += 1;
+    std::thread::spawn(move || {
+        let made = std::panic::catch_unwind(|| extract(&path, only.as_deref(), &work));
+        let made = made.unwrap_or(Err(DAMAGED.into()));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| then(made)));
+        *BUSY.0.lock().unwrap() -= 1;
+        BUSY.1.notify_all();
+    });
+}
+
+/// The window is closed, but what was begun is brought to its end.
+pub fn finish() {
+    let mut n = BUSY.0.lock().unwrap();
+    while *n > 0 {
+        n = BUSY.1.wait(n).unwrap();
     }
-    let name = rest.strip_prefix(' ')?;
-    // What only points to another place is left out. It could lead out of the archive.
-    if s.starts_with('l') {
-        return None;
-    }
-    Some(Entry {
-        name: name.trim_start_matches("./").trim_end_matches('/').replace('\\', "/"),
-        size: parts[4].parse().unwrap_or(0),
-        folder: s.starts_with('d'),
-        // An archive that has no date says the first day of 1970, and west of London that is 1969.
-        changed: if matches!(parts[7], "1969" | "1970") {
-            String::new()
-        } else {
-            format!("{} {} {}", parts[5], parts[6], parts[7])
-        },
-    })
-    .filter(|e| !e.name.is_empty())
 }
 
 /// A folder for what is taken out. It is gone when the window closes.
@@ -139,22 +74,6 @@ fn runs(process: u32) -> bool {
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process).map(|h| CloseHandle(h)).is_ok() }
 }
 
-/// A name in an archive can be anything, also "../../Windows". Only its harmless parts are used.
-fn safe(name: &str) -> PathBuf {
-    let mut out = PathBuf::new();
-    for p in name.split(['/', '\\']) {
-        let p: String = p.chars().map(|c| if c < ' ' || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
-        let p = p.trim_end_matches(['.', ' ']);
-        let stem = p.split('.').next().unwrap_or("").to_uppercase();
-        let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")));
-        if !p.is_empty() {
-            out.push(if device { format!("_{p}") } else { p.to_string() });
-        }
-    }
-    if out.as_os_str().is_empty() { "file".into() } else { out }
-}
-
 pub(crate) fn folder_for(path: &Path) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::hash::DefaultHasher::new();
@@ -165,199 +84,15 @@ pub(crate) fn folder_for(path: &Path) -> PathBuf {
 
 /// Takes files out and says where they are, in the same order.
 pub fn take(path: &Path, names: &[String]) -> Result<Vec<PathBuf>, String> {
-    let folder = folder_for(path);
-    let trouble = |e: std::io::Error| match e.raw_os_error() {
-        Some(112) => "There is not enough room on the drive.".to_string(),
-        _ => "It is damaged, or it has a password.".to_string(),
-    };
-    let mut zip = if is_zip(path) { open_zip(path) } else { None };
-    let mut out = vec![];
-    for n in names {
-        let to = folder.join(safe(n));
-        if to.is_file() {
-            out.push(to);
-            continue;
-        }
-        std::fs::create_dir_all(to.parent().unwrap()).map_err(trouble)?;
-        let half = to.with_extension("half");
-        let mut f = File::create(&half).map_err(trouble)?;
-        let done = match &mut zip {
-            Some(z) => {
-                let i = (0..z.len()).find(|i| {
-                    z.name_for_index(*i)
-                        .is_some_and(|x| x.unwrap_or_default().replace('\\', "/").trim_matches('/') == n)
-                });
-                let mut from = i.and_then(|i| z.by_index(i).ok()).ok_or("It is damaged, or it has a password.")?;
-                // Not more than it says it is.
-                let size = from.size();
-                std::io::copy(&mut (&mut from).take(size), &mut f).map(|_| ())
-            }
-            None => {
-                let mut c = tar();
-                // These letters have a meaning for tar.
-                let plain: String =
-                    n.chars().flat_map(|c| if "*?[]\\".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
-                c.arg("-xOf").arg(path).arg("--").arg(plain).stdout(Stdio::piped());
-                c.spawn().and_then(|mut p| {
-                    let n = std::io::copy(p.stdout.as_mut().unwrap(), &mut f)?;
-                    if p.wait()?.success() || n > 0 { Ok(()) } else { Err(std::io::ErrorKind::InvalidData.into()) }
-                })
-            }
-        };
-        let done = done.and_then(|_| f.flush());
-        drop(f);
-        if let Err(e) = done.and_then(|_| std::fs::rename(&half, &to)) {
-            let _ = std::fs::remove_file(&half);
-            return Err(trouble(e));
-        }
-        out.push(to);
-    }
-    Ok(out)
-}
-
-/// Takes everything out into a new folder beside the archive, and says where that is.
-pub fn extract(path: &Path) -> Result<PathBuf, String> {
-    let all = list(path)?;
-    let size = all.iter().fold(0u64, |a, e| a.saturating_add(e.size));
-    let beside = path.parent().ok_or("It has no folder.")?;
-    if room(beside).is_some_and(|r| size > r) {
-        return Err("There is not enough room on the drive.".into());
-    }
-    // One folder in it that has everything needs no other one around it.
-    let top = all.first().and_then(|e| e.name.split('/').next()).unwrap_or_default().to_string();
-    let inside = |e: &Entry| e.name.strip_prefix(&top).is_some_and(|r| r.starts_with('/') || r.is_empty() && e.folder);
-    let one = !top.is_empty() && all.iter().all(inside);
-    let name = path.file_stem().unwrap_or_default().to_string_lossy();
-    let name = if one { top.clone() } else { name.strip_suffix(".tar").unwrap_or(&name).to_string() };
-    let name = safe(&name);
-    let mut to = beside.join(&name);
-    for i in 2.. {
-        // Never into a folder that is there already.
-        match std::fs::create_dir(&to) {
-            Ok(()) => break,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && i < 1000 => {
-                to = beside.join(format!("{} ({i})", name.display()));
-            }
-            Err(_) => return Err("Nothing can be written into this folder.".into()),
-        }
-    }
-    let done = extract_to(path, &to, if one { &top } else { "" });
-    if done.is_err() {
-        // It was made a moment ago, and only has what came out of the archive.
-        let _ = std::fs::remove_dir_all(&to);
-    }
-    done.map(|_| to)
-}
-
-fn extract_to(path: &Path, to: &Path, top: &str) -> Result<(), String> {
-    let trouble = |e: std::io::Error| match e.raw_os_error() {
-        Some(112) => "There is not enough room on the drive.".to_string(),
-        _ => "It is damaged, or it has a password.".to_string(),
-    };
-    // Windows warns about files from the internet, and also about what was in them.
-    let mark = std::fs::read(format!("{}:Zone.Identifier", path.display())).ok();
-    let sign = |p: &Path| {
-        if let Some(m) = &mark {
-            let _ = std::fs::write(format!("{}:Zone.Identifier", p.display()), m);
-        }
-    };
-    if let Some(mut z) = open_zip(path).filter(|_| is_zip(path)) {
-        for i in 0..z.len() {
-            let mut f = z.by_index(i).map_err(|_| "It is damaged, or it has a password.")?;
-            let name = f.name().unwrap_or_default().replace('\\', "/");
-            let name = name.trim_matches('/');
-            let name = name.strip_prefix(top).unwrap_or(name).trim_matches('/');
-            if name.is_empty() {
-                continue;
-            }
-            let p = to.join(safe(name));
-            if f.is_dir() {
-                std::fs::create_dir_all(&p).map_err(trouble)?;
-                continue;
-            }
-            std::fs::create_dir_all(p.parent().unwrap()).map_err(trouble)?;
-            let size = f.size();
-            let when = f.last_modified();
-            let mut out = File::create(&p).map_err(trouble)?;
-            std::io::copy(&mut (&mut f).take(size), &mut out).map_err(trouble)?;
-            drop(out);
-            sign(&p);
-            if let Some(t) = when.and_then(local_time)
-                && let Ok(f) = File::options().write(true).open(&p)
-            {
-                let _ = f.set_modified(t);
-            }
-        }
-        return Ok(());
-    }
-    // It refuses names that lead out of the folder by itself.
-    let mut c = tar();
-    c.arg("-xf").arg(path).arg("-C").arg(to);
-    if !top.is_empty() {
-        c.args(["--strip-components", "1"]);
-    }
-    let good = c.status().is_ok_and(|s| s.success());
-    let empty = || std::fs::read_dir(to).is_ok_and(|mut d| d.next().is_none());
-    if !good && empty() {
-        // One file that is only packed.
-        let names: Vec<String> = list(path)?.into_iter().map(|e| e.name).collect();
-        let [name] = &names[..] else { return Err("It is damaged, or it has a password.".into()) };
-        let from = take(path, &names)?.remove(0);
-        std::fs::copy(from, to.join(safe(name))).map_err(trouble)?;
-    } else if !good {
-        return Err("It is damaged, or it has a password.".into());
-    }
-    if mark.is_some() {
-        let mut left = vec![to.to_owned()];
-        while let Some(d) = left.pop() {
-            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
-                match e.file_type() {
-                    Ok(t) if t.is_dir() => left.push(e.path()),
-                    Ok(t) if t.is_file() => sign(&e.path()),
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok(())
-}
-
-/// A ZIP has the time of the clock on the wall.
-fn local_time(d: zip::DateTime) -> Option<std::time::SystemTime> {
-    use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::System::Time::{SystemTimeToFileTime, TzSpecificLocalTimeToSystemTime};
-    let wall = SYSTEMTIME {
-        wYear: d.year(),
-        wMonth: d.month() as u16,
-        wDay: d.day() as u16,
-        wHour: d.hour() as u16,
-        wMinute: d.minute() as u16,
-        wSecond: d.second() as u16,
-        ..Default::default()
-    };
-    let (mut world, mut t) = (SYSTEMTIME::default(), FILETIME::default());
-    unsafe {
-        TzSpecificLocalTimeToSystemTime(None, &wall, &mut world).ok()?;
-        SystemTimeToFileTime(&world, &mut t).ok()?;
-    }
-    // In tenths of a millionth of a second since 1601.
-    let n = (t.dwHighDateTime as u64) << 32 | t.dwLowDateTime as u64;
-    let since = n.checked_sub(116_444_736_000_000_000)?;
-    Some(std::time::UNIX_EPOCH + std::time::Duration::from_micros(since / 10))
-}
-
-/// How many bytes still fit on the drive.
-fn room(folder: &Path) -> Option<u64> {
-    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-    let w = crate::files::wide(folder);
-    let mut free = 0;
-    unsafe { GetDiskFreeSpaceExW(windows::core::PCWSTR(w.as_ptr()), Some(&mut free), None, None).ok()? };
-    Some(free)
+    let (all, done) = Archive::open(path)?.take(names, &folder_for(path));
+    done?;
+    if all.iter().all(|p| p.is_file()) { Ok(all) } else { Err(DAMAGED.into()) }
 }
 
 /// The pages of a comic, in the order you read them.
 pub fn pages(path: &Path) -> Result<Vec<PathBuf>, String> {
-    let all = list(path)?;
+    let a = Archive::open(path)?;
+    let all = a.all.clone();
     // A small file can say that it holds more than the drive.
     if all.iter().fold(0u64, |a, e| a.saturating_add(e.size)) > MOST {
         return Err("Unpacked it would take more than 8 GB.".into());
@@ -372,22 +107,18 @@ pub fn pages(path: &Path) -> Result<Vec<PathBuf>, String> {
     if names.is_empty() {
         return Err("There are no pictures in it.".into());
     }
-    if is_zip(path) {
-        return take(path, &names);
-    }
-    // One call for all of them. Each on its own would begin at the start again.
-    let folder = folder_for(path);
-    if !folder.is_dir() {
-        std::fs::create_dir_all(&folder).map_err(|e| crate::picture::decode::why(&e))?;
-        let _ = tar().arg("-xf").arg(path).arg("-C").arg(&folder).status();
-    }
-    let out: Vec<PathBuf> = names.iter().map(|n| folder.join(safe(n))).filter(|p| p.is_file()).collect();
-    if out.is_empty() { Err("It is damaged, or it has a password.".into()) } else { Ok(out) }
+    let (mut out, done) = a.take(&names, &folder_for(path));
+    // A damaged page does not keep you from the others.
+    out.retain(|p| p.is_file());
+    if out.is_empty() { Err(done.err().unwrap_or(DAMAGED.into())) } else { Ok(out) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::unpack::safe;
+    use std::fs::File;
+    use std::io::Write;
 
     #[test]
     fn names_that_lie() {
@@ -412,34 +143,101 @@ mod tests {
         };
         let read = |p: PathBuf| std::fs::read_to_string(p).unwrap();
         let a = make("a.zip", &[("x.txt", "x"), ("in/y.txt", "y"), ("../../out.txt", "z")]);
-        assert_eq!(extract(&a).unwrap(), dir.join("a"));
+        assert_eq!(extract(&a, None, &Work::default()).unwrap(), dir.join("a"));
         assert_eq!((read(dir.join("a/x.txt")), read(dir.join("a/in/y.txt"))), ("x".into(), "y".into()));
         assert!(dir.join("a/out.txt").exists() && !dir.join("../out.txt").exists());
         // A second time beside the first one, and nothing is written over.
         std::fs::write(dir.join("a/x.txt"), "mine").unwrap();
-        assert_eq!(extract(&a).unwrap(), dir.join("a (2)"));
+        assert_eq!(extract(&a, None, &Work::default()).unwrap(), dir.join("a (2)"));
         assert_eq!(read(dir.join("a/x.txt")), "mine");
         // One folder with everything is not put into another one. And the mark of the internet stays.
         let b = make("b.zip", &[("top/x.txt", "x"), ("top/in/y.txt", "y")]);
         std::fs::write(format!("{}:Zone.Identifier", b.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-        assert_eq!(extract(&b).unwrap(), dir.join("top"));
+        assert_eq!(extract(&b, None, &Work::default()).unwrap(), dir.join("top"));
         assert_eq!(read(dir.join("top/in/y.txt")), "y");
         assert!(read(format!("{}:Zone.Identifier", dir.join("top/x.txt").display()).into()).contains("ZoneId=3"));
         // With the program of Windows
-        let made = tar().current_dir(&dir).args(["-czf", "c.tar.gz", "top"]).status().unwrap();
+        let made = std::process::Command::new("C:/Windows/System32/tar.exe")
+            .current_dir(&dir)
+            .args(["-czf", "c.tar.gz", "top"])
+            .status()
+            .unwrap();
         assert!(made.success());
-        assert_eq!(extract(&dir.join("c.tar.gz")).unwrap(), dir.join("top (2)"));
+        assert_eq!(extract(&dir.join("c.tar.gz"), None, &Work::default()).unwrap(), dir.join("top (2)"));
         assert_eq!(read(dir.join("top (2)/in/y.txt")), "y");
         std::fs::write(dir.join("d.zip"), b"PK\x03\x04 nothing").unwrap();
-        assert!(extract(&dir.join("d.zip")).is_err() && !dir.join("d").exists());
+        assert!(extract(&dir.join("d.zip"), None, &Work::default()).is_err() && !dir.join("d").exists());
+        // Damage is noticed, and nothing half stays behind.
+        let mut d = std::fs::read(make("e.zip", &[("x.txt", &"hello ".repeat(900))])).unwrap();
+        let n = d.len() / 3;
+        d[n] ^= 0xff;
+        std::fs::write(dir.join("e.zip"), d).unwrap();
+        assert!(extract(&dir.join("e.zip"), None, &Work::default()).is_err() && !dir.join("e").exists());
+        // Two names that are one in Windows
+        let f = make("f.zip", &[("Read.txt", "1"), ("read.txt", "2")]);
+        extract(&f, None, &Work::default()).unwrap();
+        assert_eq!((read(dir.join("f/Read.txt")), read(dir.join("f/read (2).txt"))), ("1".into(), "2".into()));
+        // Only a part of it
+        let one = |n| extract(&a, Some(n), &Work::default()).unwrap();
+        assert_eq!((one("in/y.txt"), read(dir.join("y.txt"))), (dir.join("y.txt"), "y".into()));
+        assert_eq!((one("in"), one("in/y.txt")), (dir.join("in"), dir.join("y (2).txt")));
+        assert_eq!(read(dir.join("in/y.txt")), "y");
+        // Told to stop
+        let w = Work::default();
+        w.stop();
+        assert_eq!(extract(&f, None, &w), Err(STOPPED.into()));
+        assert!(!dir.join("f (2)").exists());
+        // Cut off in the middle, and only packed
+        let whole = std::fs::read(dir.join("c.tar.gz")).unwrap();
+        let tar = |n: &str, d: &[u8]| std::fs::write(dir.join(n), d).unwrap();
+        let mut plain = vec![];
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(&whole[..]), &mut plain).unwrap();
+        tar("h.tar", &plain[..plain.len() / 2 / 512 * 512 - 100]);
+        assert!(extract(&dir.join("h.tar"), None, &Work::default()).is_err() && !dir.join("top (3)").exists());
+        tar("song.txt.gz", &whole);
+        let mut gz = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
+        gz.write_all(b"la la").unwrap();
+        tar("song.txt.gz", &gz.finish().unwrap());
+        assert_eq!(read(extract(&dir.join("song.txt.gz"), None, &Work::default()).unwrap().join("song.txt")), "la la");
+        // One bad page of a comic
+        let mut d = std::fs::read(make("i.cbz", &[("1.png", &"one ".repeat(900)), ("2.png", "two")])).unwrap();
+        d[60] ^= 0xff;
+        tar("i.cbz", &d);
+        let all = pages(&dir.join("i.cbz")).unwrap();
+        assert_eq!((all.len(), read(all[0].clone())), (1, "two".into()));
+        // A password
+        let mut z = zip::ZipWriter::new(File::create(dir.join("g.zip")).unwrap());
+        let how = zip::write::SimpleFileOptions::default().with_aes_encryption(zip::AesMode::Aes256, "word");
+        z.start_file("x.txt", how).unwrap();
+        z.write_all(b"secret").unwrap();
+        z.finish().unwrap();
+        let g = dir.join("g.zip");
+        assert_eq!(extract(&g, None, &Work::default()), Err(LOCKED.into()));
+        assert_eq!((unlock(&g, "no"), unlock(&g, "word")), (Ok(false), Ok(true)));
+        assert_eq!(read(extract(&g, None, &Work::default()).unwrap().join("x.txt")), "secret");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// ODDVIEWER_ZIPS=folder cargo test --lib --profile trial measure -- --ignored --nocapture
     #[test]
-    fn a_line_of_tar() {
-        let e = line("-rw-rw-rw-  0 0      0         120 Dec 29 10:21 a folder/read me.md").unwrap();
-        assert_eq!((e.name.as_str(), e.size, e.folder), ("a folder/read me.md", 120, false));
-        assert!(line("drwxrwxrwx  0 0      0           0 Dec 29  2025 x/").unwrap().folder);
-        assert!(line("nonsense").is_none());
+    #[ignore]
+    fn measure() {
+        let Some(dir) = std::env::var_os("ODDVIEWER_ZIPS") else { return };
+        for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()) {
+            let t = std::time::Instant::now();
+            let r = extract(&e.path(), None, &Work::default());
+            println!(
+                "{:?} {} ms: {:?}",
+                e.file_name(),
+                t.elapsed().as_millis(),
+                r.as_ref().map(|p| p.file_name().unwrap())
+            );
+            if let Ok(p) = r {
+                for f in std::fs::read_dir(&p).unwrap().flatten().take(3) {
+                    println!("    {:?}", f.file_name());
+                }
+                std::fs::remove_dir_all(p).unwrap();
+            }
+        }
     }
 }

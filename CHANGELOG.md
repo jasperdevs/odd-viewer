@@ -1,5 +1,25 @@
 # What's new
 
+## Next
+
+### New
+
+- In a folder or an archive, photos, videos, and drawings show what is in them, and not only an icon
+- Open and extract ZIP and 7z files that have a password
+- Right-click a file or folder in an archive to take out only that one
+- Extracting shows how far it is, and you can stop it with Esc. When you close the window, it goes on to the end
+
+### Performance
+
+- Extracting is much faster: a ZIP with 860 MB takes 0.4 seconds and no longer 2.3, and one with 5,000 small files 1.6 seconds and no longer 3.8
+
+### Fixed
+
+- TAR files with Japanese names, emoji, and the like in them can be read and extracted
+- A damaged file in a ZIP is noticed when you extract it
+- ZIP files packed with bzip2 or LZMA can be extracted
+- Two files whose names differ only in large and small letters are both kept
+
 ## 0.1.2
 
 ### New
