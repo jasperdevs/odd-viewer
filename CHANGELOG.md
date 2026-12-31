@@ -1,6 +1,6 @@
 # What's new
 
-## Next
+## 0.1.3
 
 ### New
 
@@ -11,7 +11,7 @@
 
 ### Performance
 
-- Extracting is much faster: a ZIP with 860 MB takes 0.4 seconds and no longer 2.3, and one with 5,000 small files 1.6 seconds and no longer 3.8
+- Extracting is much faster: a ZIP with 860 MB takes 0.4 seconds and no longer 2.3, and one with 5,000 small files less than 2 seconds and no longer 3.8
 - The gallery shows new photos and videos much sooner
 
 ### Fixed
@@ -19,7 +19,7 @@
 - TAR files with Japanese names, emoji, and the like in them can be read and extracted
 - A damaged file in a ZIP is noticed when you extract it
 - ZIP files packed with bzip2 or LZMA can be extracted
-- On Windows 10, XZ, BZ2, and ZST archives open too
+- On an older Windows, XZ, BZ2, and ZST archives open too
 - Two files whose names differ only in large and small letters are both kept
 
 ## 0.1.2
