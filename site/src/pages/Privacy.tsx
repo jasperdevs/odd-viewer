@@ -2,7 +2,7 @@ import { PageHeader } from "../components/Page";
 import { repo } from "../components/Layout";
 import { language, linked, t, type Key } from "../i18n";
 
-const updatedAt = new Date(2026, 11, 29);
+const updatedAt = new Date(2026, 11, 30);
 
 const sections: [Key, Key[]][] = [
   ["pv.collect.t", ["pv.collect.1"]],
