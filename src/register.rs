@@ -68,14 +68,23 @@ fn endings() -> Vec<(Kind, &'static str)> {
 
 /// The text that a key of this person has.
 fn text(key: &str) -> Option<String> {
+    text_in(HKEY_CURRENT_USER, key)
+}
+
+/// Some app, for this person or for all, has given these files a class of its own.
+fn has_owner(e: &str) -> bool {
+    text_in(HKEY_CLASSES_ROOT, &format!(".{e}")).is_some_and(|c| !c.is_empty() && !c.starts_with("OddViewer."))
+}
+
+fn text_in(of: HKEY, key: &str) -> Option<String> {
     let mut n = 0u32;
     let key = HSTRING::from(key);
     unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, None, Some(&mut n)).ok().ok()?;
+        RegGetValueW(of, &key, None, RRF_RT_REG_SZ, None, None, Some(&mut n)).ok().ok()?;
         let mut b = vec![0u16; n as usize / 2 + 1];
         n = b.len() as u32 * 2;
         let to = Some(b.as_mut_ptr() as *mut _);
-        RegGetValueW(HKEY_CURRENT_USER, &key, None, RRF_RT_REG_SZ, None, to, Some(&mut n)).ok().ok()?;
+        RegGetValueW(of, &key, None, RRF_RT_REG_SZ, None, to, Some(&mut n)).ok().ok()?;
         Some(String::from_utf16_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]))
     }
 }
@@ -119,7 +128,9 @@ pub fn add() -> bool {
     }
     let all = all_chosen();
     for (e, class) in &all {
-        if class.is_none() && !starts(e) {
+        // Once OddViewer is in the list for an ending that nobody has, Windows already names it here.
+        let free = class.as_ref().is_none_or(|c| c.starts_with("OddViewer.") && !has_owner(e));
+        if free && !starts(e) {
             put(&format!("{CLASSES}\\.{e}"), "", &format!("OddViewer.{e}"));
         }
     }

@@ -26,16 +26,28 @@ echo "== Install the older version"
 check "it is installed" is_version 0.0.1
 check "the start menu has it" test -e "$(cygpath "$APPDATA")/Microsoft/Windows/Start Menu/Programs/OddViewer.lnk"
 check "the command answers" "$command" --version
+small() { for _ in $(seq 90); do ls "$home"/packages/*-full.nupkg > /dev/null 2>&1 || return 0; sleep 1; done; return 1; }
+is_small() { local size; size=$(du -sm "$home" | cut -f1); echo "$size MB on the drive"; [ "$size" -lt 80 ]; }
+check "the package is gone" small
+check "it is small" is_small
 taskkill //F //IM OddViewer.exe > /dev/null 2>&1; sleep 1
 
 echo "== Update it"
+# Somebody who has turned on the preview with Space.
+mkdir -p "$(cygpath "$APPDATA")/OddViewer"
+echo '{"space-preview": "yes"}' > "$(cygpath "$APPDATA")/OddViewer/settings.json"
 "$home/Update.exe" --silent apply --norestart --package "$(cygpath -w "$new/OddViewer-Update-$version-win-x64-full.nupkg")"
 check "it is the new version" is_version "$version"
-small() { for _ in $(seq 60); do ls "$home"/packages/*-full.nupkg > /dev/null 2>&1 || return 0; sleep 1; done; return 1; }
 check "the package is gone" small
-sleep 5
-size=$(du -sm "$home" | cut -f1); echo "$size MB on the drive"
-check "it is small" test "$size" -lt 80
+check "it is small" is_small
+waits() {
+    for _ in $(seq 20); do
+        powershell -NoProfile -Command "if (Get-CimInstance Win32_Process -Filter \"name='OddViewer.exe'\" | Where-Object CommandLine -like '*--explorer*') { exit 0 } else { exit 1 }" && return 0
+        sleep 1
+    done
+    return 1
+}
+check "the preview with Space waits again" waits
 
 echo "== Open files"
 cp site/public/assets/site/photos-still.webp picture.webp
@@ -46,7 +58,7 @@ import hidden
 steps = "ready\nwait 800\nnames\nshot " + sys.argv[2].replace("\\", "/") + "/installed.png"
 code, log = hidden.play(steps, pathlib.Path("picture.webp").resolve(), program=sys.argv[1])
 print(log)
-sys.exit(code != 0 or "as Picture" not in log or "Full screen" not in log)
+sys.exit(code != 0 or "as Picture" not in log or "Gallery (G)" not in log)
 P
 check "a picture opens" test $? = 0
 check "the command reads it" bash -c "'$command' info picture.webp --json | grep -q '\"width\":1200'"
@@ -62,11 +74,15 @@ powershell -NoProfile -Command "
   # The first question tells the app that somebody listens.
   \$w.FindAll('Descendants',[Windows.Automation.Condition]::TrueCondition) | Out-Null; Start-Sleep 1
   \$all=\$w.FindAll('Descendants',[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { \$_.Current.Name }
-  \$all; if (-not (\$all -match 'Full screen')) { exit 1 }"
+  \$all; if (-not (\$all -match 'Gallery \(G\)')) { exit 1 }"
 check "it can be read" test $? = 0
 taskkill //F //IM OddViewer.exe > /dev/null 2>&1; sleep 1
 
-own() { reg query 'HKCU\Software\Classes\.geojson' -ve 2> /dev/null | grep -q OddViewer.geojson; }
+own() {
+    reg query 'HKCU\Software\Classes\.geojson' -ve 2> /dev/null | grep -q OddViewer.geojson && return 0
+    reg query 'HKCR\.geojson' -s
+    return 1
+}
 check "a file that nothing opened is its own" own
 echo "== Remove it"
 "$home/Update.exe" --uninstall --silent

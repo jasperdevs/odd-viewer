@@ -9,11 +9,17 @@ use windows::core::{HSTRING, w};
 const NO_WINDOW: u32 = 0x0800_0000;
 const APPS: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\JasperDevs.OddViewer";
 
-/// Setup only waits a short time, so another OddViewer without a window does it.
+/// Setup and updates end every program that runs from the folder of OddViewer once they are done. So a program of
+/// Windows waits until they are, and then starts OddViewer without a window.
 pub fn later() {
-    let mut c = Command::new(std::env::current_exe().unwrap_or_default());
-    c.args(["--shrink", "wait"]).creation_flags(NO_WINDOW);
-    let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let mut c = Command::new(system("cmd.exe"));
+    c.raw_arg("/d /s /c \"ping -n 9 127.0.0.1 >nul & \"%ODDVIEWER_EXE%\" --shrink setup\"");
+    c.env("ODDVIEWER_EXE", std::env::current_exe().unwrap_or_default()).current_dir(system(""));
+    let _ = c.creation_flags(NO_WINDOW).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+}
+
+fn system(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("System32").join(name)
 }
 
 pub fn called() -> Option<i32> {
@@ -21,11 +27,12 @@ pub fn called() -> Option<i32> {
     if args.next().as_deref() != Some("--shrink") {
         return None;
     }
-    if args.next().as_deref() == Some("wait") {
-        // Setup may still need its package.
-        std::thread::sleep(std::time::Duration::from_secs(8));
+    let code = shrink().is_none() as i32;
+    // The one that waits for Space had to end for the update.
+    if args.next().as_deref() == Some("setup") && crate::settings::Settings::load().yes(crate::peek::SETTING) {
+        crate::peek::set(true);
     }
-    Some(shrink().is_none() as i32)
+    Some(code)
 }
 
 fn shrink() -> Option<()> {
@@ -35,8 +42,7 @@ fn shrink() -> Option<()> {
     if !home.join("Update.exe").is_file() || !app.join("sq.version").is_file() {
         return None;
     }
-    let windows = std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into());
-    let _ = Command::new(PathBuf::from(windows).join("System32\\compact.exe"))
+    let _ = Command::new(system("compact.exe"))
         .args(["/c", "/s", "/a", "/i", "/exe:lzx", "*.exe", "*.dll"])
         .current_dir(&app)
         .creation_flags(NO_WINDOW)

@@ -86,10 +86,6 @@ pub fn called_by_setup() -> bool {
                     crate::register::add();
                 }
                 crate::shrink::later();
-                // The one that waited had to end for the update.
-                if crate::settings::Settings::load().yes(crate::peek::SETTING) {
-                    crate::peek::set(true);
-                }
             })
             .on_before_uninstall_fast_callback(|_| crate::register::remove())
             .run();
