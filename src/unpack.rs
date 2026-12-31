@@ -4,7 +4,7 @@
 use sevenz_rust2 as seven;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::windows::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
@@ -210,6 +210,7 @@ mod windows_library {
     use windows::core::{PCSTR, w};
 
     type Handle = *mut c_void;
+    type Feeds = unsafe extern "C" fn(Handle, *mut c_void, *mut *const c_void) -> isize;
     type Reads = unsafe extern "C" fn(Handle) -> c_int;
 
     // Only what is read here. Others would start programs, or open files that a list names.
@@ -266,6 +267,8 @@ mod windows_library {
     functions! {
         read_new: fn() -> Handle;
         read_free: fn(Handle) -> c_int;
+        read_open: fn(Handle, *mut c_void, *const c_void, Feeds, *const c_void) -> c_int;
+        version_details: fn() -> *const c_char;
         read_open_filename_w: fn(Handle, *const u16, usize) -> c_int;
         read_next_header: fn(Handle, *mut Handle) -> c_int;
         read_data: fn(Handle, *mut c_void, usize) -> isize;
@@ -287,6 +290,77 @@ mod windows_library {
     pub struct Reader {
         l: &'static Lib,
         h: Handle,
+        /// It is read from here, and has to stay where it is.
+        feed: Option<Box<Feed>>,
+    }
+
+    struct Feed {
+        from: Box<dyn Read>,
+        held: Vec<u8>,
+        broken: bool,
+    }
+
+    unsafe extern "C" fn feed(_: Handle, me: *mut c_void, out: *mut *const c_void) -> isize {
+        let me = unsafe { &mut *(me as *mut Feed) };
+        let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fill(&mut *me.from, &mut me.held)));
+        match read {
+            Ok(Ok(n)) => {
+                unsafe { *out = me.held.as_ptr() as *const c_void };
+                n as isize
+            }
+            _ => {
+                me.broken = true;
+                -1
+            }
+        }
+    }
+
+    /// One part after another, as some programs write them.
+    struct Zst(Option<ruzstd::decoding::StreamingDecoder<BufReader<File>, ruzstd::decoding::FrameDecoder>>);
+
+    impl Read for Zst {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            loop {
+                let Some(d) = &mut self.0 else { return Ok(0) };
+                let n = d.read(out)?;
+                if n > 0 || out.is_empty() {
+                    return Ok(n);
+                }
+                let mut rest = self.0.take().unwrap().into_inner();
+                if rest.fill_buf()?.is_empty() {
+                    return Ok(0);
+                }
+                self.0 = Some(ruzstd::decoding::StreamingDecoder::new(rest).map_err(io::Error::other)?);
+            }
+        }
+    }
+
+    /// Before Windows 11 the library does not know every way to pack. Then it is unpacked here, and it only sees the rest.
+    /// Nothing when it needs no help.
+    fn help(l: &Lib, path: &Path, always: bool) -> Option<Box<dyn Read>> {
+        let p = unsafe { (l.version_details)() };
+        let knows = if p.is_null() { "".into() } else { unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy() };
+        let lacks = |name: &str| always || !knows.contains(name);
+        let mut start = [0; 6];
+        let n = File::open(path).ok()?.read(&mut start).ok()?;
+        let start = &start[..n];
+        let file = BufReader::with_capacity(1 << 18, File::open(path).ok()?);
+        if start == b"\xfd7zXZ\0" && lacks("liblzma") {
+            Some(Box::new(lzma_rust2::XzReader::new(file, true)))
+        } else if start.starts_with(b"LZIP") && lacks("liblzma") {
+            Some(Box::new(lzma_rust2::LzipReader::new(file)))
+        } else if start.starts_with(b"BZh") && lacks("bz2lib") {
+            Some(Box::new(bzip2::bufread::MultiBzDecoder::new(file)))
+        } else if start.starts_with(b"\x28\xb5\x2f\xfd") && lacks("libzstd") {
+            Some(Box::new(Zst(Some(ruzstd::decoding::StreamingDecoder::new(file).ok()?))))
+        } else if start.starts_with(b"\x5d\0\0")
+            && matches!(crate::files::ends_with(path).as_str(), "lzma" | "tlz")
+            && lacks("liblzma")
+        {
+            Some(Box::new(lzma_rust2::LzmaReader::new_mem_limit(file, 1 << 20, None).ok()?))
+        } else {
+            None
+        }
     }
 
     impl Drop for Reader {
@@ -308,9 +382,13 @@ mod windows_library {
     impl Reader {
         /// `raw`: one file that is only packed, and no archive.
         pub fn open(path: &Path, raw: bool) -> Result<Reader, String> {
+            Self::with(path, raw, false)
+        }
+
+        fn with(path: &Path, raw: bool, always: bool) -> Result<Reader, String> {
             let l = lib().ok_or(OLD)?;
             unsafe {
-                let r = Reader { l, h: (l.read_new)() };
+                let mut r = Reader { l, h: (l.read_new)(), feed: None };
                 if r.h.is_null() {
                     return Err(DAMAGED.into());
                 }
@@ -319,8 +397,15 @@ mod windows_library {
                         f(r.h);
                     }
                 }
-                let p = crate::files::wide(path);
-                if (l.read_open_filename_w)(r.h, p.as_ptr(), 1 << 20) < -20 {
+                let opened = if let Some(from) = help(l, path, always) {
+                    let f = r.feed.insert(Box::new(Feed { from, held: vec![0; 1 << 18], broken: false }));
+                    let me = &mut **f as *mut Feed as *mut c_void;
+                    (l.read_open)(r.h, me, std::ptr::null(), feed, std::ptr::null())
+                } else {
+                    let p = crate::files::wide(path);
+                    (l.read_open_filename_w)(r.h, p.as_ptr(), 1 << 20)
+                };
+                if opened < -20 {
                     return Err(r.why());
                 }
                 Ok(r)
@@ -337,6 +422,8 @@ mod windows_library {
             let locked = ["encrypt", "passphrase", "password"].iter().any(|w| words.contains(w));
             if locked {
                 NO_KEY.into()
+            } else if self.feed.as_ref().is_some_and(|f| f.broken) {
+                DAMAGED.into()
             } else if self.l.reads.len() <= FILTERS.len() + FORMATS.len() {
                 OLD.into()
             } else {
@@ -378,6 +465,46 @@ mod windows_library {
                 }))
             }
         }
+    }
+
+    /// The same small archive, packed in every way that an older Windows does not know.
+    #[test]
+    fn what_windows_can_not_unpack() {
+        let dir = std::env::temp_dir().join(format!("oddviewer-packed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let all: [(&str, &[u8]); 4] = [
+            ("two.tar.xz", include_bytes!("tests/two.tar.xz")),
+            ("two.tar.lzma", include_bytes!("tests/two.tar.lzma")),
+            ("two.tar.bz2", include_bytes!("tests/two.tar.bz2")),
+            ("two.tar.zst", include_bytes!("tests/two.tar.zst")),
+        ];
+        for (name, data) in all {
+            let p = dir.join(name);
+            std::fs::write(&p, data).unwrap();
+            // With our own, and then the way this Windows does it.
+            assert!(help(lib().unwrap(), &p, true).is_some());
+            for always in [true, false] {
+                let mut r = Reader::with(&p, false, always).unwrap();
+                let mut seen = vec![];
+                while let Some(e) = r.next() {
+                    let (e, mut text) = (e.unwrap(), String::new());
+                    r.read_to_string(&mut text).unwrap();
+                    seen.push((e.name, text));
+                }
+                let of = |a: &str, b: &str| (a.to_string(), b.to_string());
+                assert_eq!(seen, [of("\u{65e5}\u{672c}/a.txt", "hello"), of("b.txt", "world")], "{name} {always}");
+            }
+            std::fs::write(&p, &data[..data.len() * 2 / 3]).unwrap();
+            let cut = Reader::with(&p, false, true).and_then(|mut r| {
+                while let Some(e) = r.next() {
+                    e?;
+                    io::copy(&mut r, &mut io::sink()).map_err(|e| e.to_string())?;
+                }
+                Ok(())
+            });
+            assert!(cut.is_err(), "{name}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -484,7 +611,7 @@ fn in_zip(z: &zip::ZipArchive<Piece>) -> Vec<Entry> {
             locked: f.encrypted(),
             packed: f.compressed_size(),
             same: None,
-            foreign: !matches!(f.compression(), M::Stored | M::Deflated | M::Deflate64),
+            foreign: !matches!(f.compression(), M::Stored | M::Deflated | M::Deflate64 | M::Bzip2 | M::Lzma | M::Xz),
         });
     }
     out

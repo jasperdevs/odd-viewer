@@ -58,6 +58,7 @@ You can put your own build of both libraries in their place.
 | [byteorder](https://github.com/BurntSushi/byteorder) 1.5.1 | Unlicense OR MIT |
 | [byteorder-lite](https://github.com/image-rs/byteorder-lite) 0.1.0 | Unlicense OR MIT |
 | [bytes](https://github.com/tokio-rs/bytes) 1.12.2 | MIT |
+| [bzip2](https://github.com/trifectatechfoundation/bzip2-rs) 0.6.1 | MIT OR Apache-2.0 |
 | [calamine](https://github.com/tafia/calamine) 0.41.0 | MIT |
 | [cbc](https://github.com/RustCrypto/block-modes) 0.2.1 | MIT OR Apache-2.0 |
 | [cfb](https://github.com/mdsteele/rust-cfb) 0.17.0 | MIT |
@@ -153,8 +154,10 @@ You can put your own build of both libraries in their place.
 | [kurbo](https://github.com/linebender/kurbo) 0.13.2 | Apache-2.0 OR MIT |
 | [lazy_static](https://github.com/rust-lang-nursery/lazy-static.rs) 1.5.1 | MIT OR Apache-2.0 |
 | [lebe](https://github.com/johannesvollmer/lebe) 0.5.3 | BSD-3-Clause |
+| [libbz2-rs-sys](https://github.com/trifectatechfoundation/libbzip2-rs) 0.2.8 | bzip2-1.0.6 |
 | [litemap](https://github.com/unicode-org/icu4x) 0.8.3 | Unicode-3.0 |
 | [log](https://github.com/rust-lang/log) 0.4.35 | MIT OR Apache-2.0 |
+| [lzma-rust2](https://github.com/hasenbanck/lzma-rust2/) 0.26.1 | Apache-2.0 |
 | [lzma-rust2](https://github.com/hasenbanck/lzma-rust2/) 0.27.0 | Apache-2.0 |
 | [memchr](https://github.com/BurntSushi/memchr) 2.8.4 | Unlicense OR MIT |
 | [memmap2](https://github.com/RazrFalcon/memmap2-rs) 0.9.12 | MIT OR Apache-2.0 |

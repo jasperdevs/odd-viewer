@@ -19,6 +19,7 @@
 - TAR files with Japanese names, emoji, and the like in them can be read and extracted
 - A damaged file in a ZIP is noticed when you extract it
 - ZIP files packed with bzip2 or LZMA can be extracted
+- On Windows 10, XZ, BZ2, and ZST archives open too
 - Two files whose names differ only in large and small letters are both kept
 
 ## 0.1.2
