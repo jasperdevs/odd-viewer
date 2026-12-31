@@ -15,6 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub const DAMAGED: &str = "It is damaged.";
 pub const LOCKED: &str = "It has a password.";
 const NO_KEY: &str = "It has a password. OddViewer can open locked ZIP and 7z files, but not this kind.";
+const OLD: &str = "It is damaged, or this Windows is too old to read it. ZIP and 7z always work.";
 const WRONG: &str = "That is not the password.";
 pub const STOPPED: &str = "Stopped";
 
@@ -92,8 +93,43 @@ impl Work {
 /// The passwords that were right, until the program ends.
 static WORDS: LazyLock<Mutex<HashMap<PathBuf, String>>> = LazyLock::new(Default::default);
 
-fn threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 16)
+/// How many work at the same time. On a drive with a turning disk the head would only jump back and forth.
+fn threads(places: &[&Path]) -> usize {
+    let all = std::thread::available_parallelism().map_or(4, |n| n.get()).clamp(2, 16);
+    if places.iter().any(|p| turns(p)) { 2 } else { all }
+}
+
+fn turns(place: &Path) -> bool {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use std::path::{Component, Prefix};
+    use windows::Win32::{Foundation::HANDLE, System::IO::DeviceIoControl, System::Ioctl::*};
+    let Some(Component::Prefix(p)) = place.components().next() else { return false };
+    let (Prefix::Disk(d) | Prefix::VerbatimDisk(d)) = p.kind() else { return false };
+    // Without any rights, which is enough to ask.
+    let Ok(drive) = File::options().access_mode(0).open(format!("\\\\.\\{}:", d as char)) else { return false };
+    let ask = STORAGE_PROPERTY_QUERY { PropertyId: StorageDeviceSeekPenaltyProperty, ..Default::default() };
+    let mut said = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut n = 0;
+    let r = unsafe {
+        DeviceIoControl(
+            HANDLE(drive.as_raw_handle()),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&ask as *const _ as *const _),
+            size_of_val(&ask) as u32,
+            Some(&mut said as *mut _ as *mut _),
+            size_of_val(&said) as u32,
+            Some(&mut n),
+            None,
+        )
+    };
+    r.is_ok() && n as usize >= size_of_val(&said) && said.IncursSeekPenalty
+}
+
+/// How many gigabytes of memory nobody uses.
+fn free_memory() -> usize {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+    unsafe { GlobalMemoryStatusEx(&mut m).map_or(1, |_| (m.ullAvailPhys >> 30) as usize) }
 }
 
 // ------------------------------------------------------------ the file itself
@@ -174,18 +210,53 @@ mod windows_library {
     use windows::core::{PCSTR, w};
 
     type Handle = *mut c_void;
+    type Reads = unsafe extern "C" fn(Handle) -> c_int;
+
+    // Only what is read here. Others would start programs, or open files that a list names.
+    const FILTERS: [&str; 9] = [
+        "filter_gzip",
+        "filter_bzip2",
+        "filter_xz",
+        "filter_lzma",
+        "filter_lzip",
+        "filter_zstd",
+        "filter_lz4",
+        "filter_compress",
+        "filter_rpm",
+    ];
+    const FORMATS: [&str; 11] = [
+        "format_tar",
+        "format_cpio",
+        "format_ar",
+        "format_lha",
+        "format_xar",
+        "format_rar",
+        "format_rar5",
+        "format_iso9660",
+        "format_cab",
+        "format_7zip",
+        "format_zip",
+    ];
 
     macro_rules! functions {
         ($($name:ident: fn($($t:ty),*) $(-> $r:ty)?;)*) => {
             #[allow(non_snake_case)]
-            struct Lib { $($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* }
+            struct Lib { $($name: unsafe extern "C" fn($($t),*) $(-> $r)?,)* reads: HashMap<&'static str, Reads> }
             impl Lib {
                 #[allow(clippy::missing_transmute_annotations)]
-                fn load() -> Option<Lib> {
+                fn load(without: &[&str]) -> Option<Lib> {
                     unsafe {
                         let m = LoadLibraryExW(w!("archiveint.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+                        // An older Windows has fewer of them, and still reads the rest.
+                        let mut reads = HashMap::new();
+                        for n in FILTERS.iter().chain(&FORMATS).chain(&["format_raw"]).filter(|n| !without.contains(n)) {
+                            let whole = format!("archive_read_support_{n}\0");
+                            if let Some(f) = GetProcAddress(m, PCSTR(whole.as_ptr())) {
+                                reads.insert(*n, std::mem::transmute::<unsafe extern "system" fn() -> isize, Reads>(f));
+                            }
+                        }
                         Some(Lib { $($name: std::mem::transmute::<unsafe extern "system" fn() -> isize, _>(
-                            GetProcAddress(m, PCSTR(concat!("archive_", stringify!($name), "\0").as_ptr()))?),)* })
+                            GetProcAddress(m, PCSTR(concat!("archive_", stringify!($name), "\0").as_ptr()))?),)* reads })
                     }
                 }
             }
@@ -206,33 +277,11 @@ mod windows_library {
         entry_size: fn(Handle) -> i64;
         entry_mtime: fn(Handle) -> i64;
         entry_is_encrypted: fn(Handle) -> c_int;
-        // Only what is read here. Others would start programs, or open files that a list names.
-        read_support_filter_gzip: fn(Handle) -> c_int;
-        read_support_filter_bzip2: fn(Handle) -> c_int;
-        read_support_filter_xz: fn(Handle) -> c_int;
-        read_support_filter_lzma: fn(Handle) -> c_int;
-        read_support_filter_lzip: fn(Handle) -> c_int;
-        read_support_filter_zstd: fn(Handle) -> c_int;
-        read_support_filter_lz4: fn(Handle) -> c_int;
-        read_support_filter_compress: fn(Handle) -> c_int;
-        read_support_filter_rpm: fn(Handle) -> c_int;
-        read_support_format_tar: fn(Handle) -> c_int;
-        read_support_format_cpio: fn(Handle) -> c_int;
-        read_support_format_ar: fn(Handle) -> c_int;
-        read_support_format_lha: fn(Handle) -> c_int;
-        read_support_format_xar: fn(Handle) -> c_int;
-        read_support_format_rar: fn(Handle) -> c_int;
-        read_support_format_rar5: fn(Handle) -> c_int;
-        read_support_format_iso9660: fn(Handle) -> c_int;
-        read_support_format_cab: fn(Handle) -> c_int;
-        read_support_format_7zip: fn(Handle) -> c_int;
-        read_support_format_zip: fn(Handle) -> c_int;
-        read_support_format_raw: fn(Handle) -> c_int;
     }
 
     fn lib() -> Option<&'static Lib> {
         static LIB: OnceLock<Option<Lib>> = OnceLock::new();
-        LIB.get_or_init(Lib::load).as_ref()
+        LIB.get_or_init(|| Lib::load(&[])).as_ref()
     }
 
     pub struct Reader {
@@ -259,41 +308,16 @@ mod windows_library {
     impl Reader {
         /// `raw`: one file that is only packed, and no archive.
         pub fn open(path: &Path, raw: bool) -> Result<Reader, String> {
-            let l = lib().ok_or("This Windows can't read this kind of archive.")?;
+            let l = lib().ok_or(OLD)?;
             unsafe {
                 let r = Reader { l, h: (l.read_new)() };
                 if r.h.is_null() {
                     return Err(DAMAGED.into());
                 }
-                for f in [
-                    l.read_support_filter_gzip,
-                    l.read_support_filter_bzip2,
-                    l.read_support_filter_xz,
-                    l.read_support_filter_lzma,
-                    l.read_support_filter_lzip,
-                    l.read_support_filter_zstd,
-                    l.read_support_filter_lz4,
-                    l.read_support_filter_compress,
-                    l.read_support_filter_rpm,
-                ] {
-                    f(r.h);
-                }
-                let formats = [
-                    l.read_support_format_tar,
-                    l.read_support_format_cpio,
-                    l.read_support_format_ar,
-                    l.read_support_format_lha,
-                    l.read_support_format_xar,
-                    l.read_support_format_rar,
-                    l.read_support_format_rar5,
-                    l.read_support_format_iso9660,
-                    l.read_support_format_cab,
-                    l.read_support_format_7zip,
-                    l.read_support_format_zip,
-                ];
-                let one = [l.read_support_format_raw];
-                for f in if raw { &one[..] } else { &formats[..] } {
-                    f(r.h);
+                for name in FILTERS.iter().chain(if raw { &["format_raw"][..] } else { &FORMATS[..] }) {
+                    if let Some(f) = l.reads.get(name) {
+                        f(r.h);
+                    }
                 }
                 let p = crate::files::wide(path);
                 if (l.read_open_filename_w)(r.h, p.as_ptr(), 1 << 20) < -20 {
@@ -311,7 +335,13 @@ mod windows_library {
                 unsafe { std::ffi::CStr::from_ptr(p) }.to_string_lossy().to_lowercase()
             };
             let locked = ["encrypt", "passphrase", "password"].iter().any(|w| words.contains(w));
-            if locked { NO_KEY.into() } else { DAMAGED.into() }
+            if locked {
+                NO_KEY.into()
+            } else if self.l.reads.len() <= FILTERS.len() + FORMATS.len() {
+                OLD.into()
+            } else {
+                DAMAGED.into()
+            }
         }
 
         /// The next one, also when it is of a kind that has no name here. Its number is all that counts then.
@@ -348,6 +378,12 @@ mod windows_library {
                 }))
             }
         }
+    }
+
+    #[test]
+    fn an_older_windows_reads_the_rest() {
+        let l = Lib::load(&["filter_zstd", "filter_lz4", "format_rar5"]).unwrap();
+        assert!(l.reads.contains_key("format_tar") && !l.reads.contains_key("format_rar5"));
     }
 
     impl Read for Reader {
@@ -552,12 +588,15 @@ struct Put<'a> {
     careful: bool,
     /// A size is not known for each of them.
     any_size: bool,
+    threads: usize,
     why: Mutex<Option<String>>,
 }
 
 fn trouble(e: io::Error) -> String {
     match e.raw_os_error() {
         Some(112) => "There is not enough room on the drive.",
+        // The drive is made like an old memory stick.
+        Some(223) => "A file in it is larger than this drive can keep.",
         Some(5 | 19) => "Nothing can be written into this folder.",
         _ => "A file in it can't be written.",
     }
@@ -599,7 +638,7 @@ impl Put<'_> {
 
     fn bad(&self, j: &Job, e: &io::Error) -> String {
         let said = e.to_string();
-        if said == NO_KEY {
+        if said == NO_KEY || said == OLD {
             said
         } else if j.locked {
             WRONG.into()
@@ -696,7 +735,7 @@ impl Put<'_> {
         let (send, get) = sync_channel::<(&Job, Vec<u8>)>(64);
         let get = Mutex::new(get);
         std::thread::scope(|s| {
-            for _ in 0..threads() {
+            for _ in 0..self.threads {
                 s.spawn(|| {
                     loop {
                         let Ok((j, data)) = get.lock().unwrap().recv() else { return };
@@ -738,7 +777,7 @@ impl Put<'_> {
         jobs.sort_by_key(|j| if j.packed > 4 << 20 { (0, u64::MAX - j.packed) } else { (1, 0) });
         let next = AtomicUsize::new(0);
         std::thread::scope(|s| {
-            for _ in 0..threads().min(jobs.len()) {
+            for _ in 0..self.threads.min(jobs.len()) {
                 s.spawn(|| {
                     let mut z = z.clone();
                     let mut buf = vec![];
@@ -775,8 +814,8 @@ impl Put<'_> {
                 m
             });
         // Each needs memory of its own, up to the size of its dictionary.
-        let side = blocks.len().clamp(1, 6);
-        let each = (threads() / side).max(1) as u32;
+        let side = blocks.len().min(free_memory()).min(self.threads).clamp(1, 6);
+        let each = (self.threads / side).max(1) as u32;
         let w = word.map_or(seven::Password::empty(), seven::Password::new);
         let (next, known) = (AtomicUsize::new(0), AtomicBool::new(true));
         self.writers(|send| {
@@ -859,6 +898,7 @@ impl Archive {
             work,
             careful,
             any_size,
+            threads: threads(&[self.path.as_path(), jobs.first().map_or(self.path.as_path(), |j| &j.to)]),
             why: Mutex::new(None),
         };
         let word = self.word.as_deref();

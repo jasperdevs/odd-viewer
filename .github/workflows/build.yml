@@ -44,6 +44,14 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked --profile trial -- -D warnings
           cargo test --locked --profile trial
+          # The same tests again on other PCs, below.
+          mkdir -p tests
+          cp "$(ls -t target/trial/deps/odd_viewer-*.exe | head -1)" tests/tests.exe
+          cp target/trial/command.exe tests/
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Tests
+          path: tests/
       - name: Package
         run: |
           dotnet tool install -g vpk --version 0.0.1298
@@ -71,3 +79,29 @@ jobs:
           name: Pictures
           path: pictures/
           if-no-files-found: ignore
+
+  others:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        # An older Windows, and one on another kind of processor.
+        os: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    name: Archives on ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          name: Tests
+      - shell: bash
+        run: |
+          cmd //c ver
+          /c/Windows/System32/tar.exe --version
+          ./tests.exe archive unpack
+          ./tests.exe unpack
+          printf 'hello' > a.txt
+          for k in tar.gz tar.xz tar.bz2 7z zip; do
+            /c/Windows/System32/tar.exe -a -cf "a.$k" a.txt
+            ./command.exe list "a.$k" | grep -x a.txt
+          done
