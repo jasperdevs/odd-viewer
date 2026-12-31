@@ -5,8 +5,8 @@
   "start_url": "/odd-viewer/",
   "scope": "/odd-viewer/",
   "display": "standalone",
-  "theme_color": "#5b7509",
-  "background_color": "#5b7509",
+  "theme_color": "#0a6fcb",
+  "background_color": "#0a6fcb",
   "icons": [
     {
       "src": "/odd-viewer/assets/site/icon-192.png",

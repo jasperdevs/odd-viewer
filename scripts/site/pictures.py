@@ -22,7 +22,7 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[2]
 OUT, DATA = ROOT / "site/public/assets/site", ROOT / "site/src/data/films.json"
 SHOTS = Path(sys.argv[1])
-SOLID, LIGHT = (0x5B, 0x75, 0x09), (0x65, 0x7F, 0x1A)  # --brand-solid and --brand-light
+SOLID, LIGHT = (0x0A, 0x6F, 0xCB), (0x15, 0x77, 0xD2)  # --brand-solid and --brand-light
 FPS, WIDTH, HEIGHT, WIDE = 30, 1200, 800, 1000
 
 

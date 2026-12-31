@@ -55,7 +55,7 @@ KINDS = {  # The color and the sign when nothing above fits
 PLAINTEXT = "txt nfo tex bib rst adoc org textile wiki mediawiki creole asciidoc qmd typ sty cls dtx ltx bbl bst aux toc rnw mom troff nroff readme license copying authors notes diff patch po strings stringsdict xliff xlf resw arb".split()
 OWN = {"KIND-Picture": KINDS["PICTURES"], "KIND-Video": KINDS["VIDEOS"], "KIND-Sound": KINDS["AUDIOS"], "KIND-PDF": ("#cf3a2e", "pdf"),
        "KIND-Document": KINDS["DOCUMENTS"], "KIND-Table": KINDS["TABLES"], "KIND-Archive": KINDS["ARCHIVES"], "KIND-Font": KINDS["FONTS"],
-       "KIND-3Dmodel": KINDS["MODELS"], "KIND-Text": KINDS["TEXTS"], "KIND-Any": ("#5f7a0a", "logo")}
+       "KIND-3Dmodel": KINDS["MODELS"], "KIND-Text": KINDS["TEXTS"], "KIND-Any": ("#0a72cf", "logo")}
 
 
 def mix(a, b, t):

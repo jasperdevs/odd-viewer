@@ -1,5 +1,11 @@
 # What's new
 
+## Next
+
+### New
+
+- The logo, the icon, and the website are sky blue, and no longer olive
+
 ## 0.1.1
 
 ### New
