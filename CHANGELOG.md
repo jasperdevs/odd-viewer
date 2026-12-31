@@ -12,6 +12,7 @@
 ### Performance
 
 - Extracting is much faster: a ZIP with 860 MB takes 0.4 seconds and no longer 2.3, and one with 5,000 small files 1.6 seconds and no longer 3.8
+- The gallery shows new photos and videos much sooner
 
 ### Fixed
 

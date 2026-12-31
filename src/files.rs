@@ -761,16 +761,28 @@ pub fn type_words(path: &Path) -> String {
 
 /// The small picture that Explorer has of a file, or else its icon. Works for everything a program on this PC knows.
 pub fn shell_picture(path: &Path, size: i32) -> Option<(u32, u32, Vec<u8>)> {
-    shell_small(path, size, false)
+    shell_small(path, size, Ask::Any)
 }
 
-/// `only`: nothing when there is no picture but only an icon.
-pub fn shell_small(path: &Path, size: i32, only: bool) -> Option<(u32, u32, Vec<u8>)> {
+pub enum Ask {
+    /// Its icon when there is no picture.
+    Any,
+    Picture,
+    /// Only one that Windows has made before. This takes no time.
+    Ready,
+}
+
+pub fn shell_small(path: &Path, size: i32, ask: Ask) -> Option<(u32, u32, Vec<u8>)> {
     use windows::Win32::Graphics::Gdi::*;
     unsafe {
         let w = wide(path);
         let make: IShellItemImageFactory = SHCreateItemFromParsingName(PCWSTR(w.as_ptr()), None).ok()?;
-        let how = SIIGBF_BIGGERSIZEOK | if only { SIIGBF_THUMBNAILONLY } else { SIIGBF_RESIZETOFIT };
+        let how = SIIGBF_BIGGERSIZEOK
+            | match ask {
+                Ask::Any => SIIGBF_RESIZETOFIT,
+                Ask::Picture => SIIGBF_THUMBNAILONLY,
+                Ask::Ready => SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY,
+            };
         let bitmap = make.GetImage(SIZE { cx: size, cy: size }, how).ok()?;
         let mut about = BITMAP::default();
         GetObjectW(bitmap.into(), size_of::<BITMAP>() as i32, Some(&mut about as *mut _ as *mut _));

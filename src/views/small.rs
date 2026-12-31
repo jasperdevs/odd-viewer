@@ -1,7 +1,7 @@
 //! Small pictures of photos, videos, and whatever else has one. They are made beside the window and come one by one.
 
 use crate::archive;
-use crate::files::{self, Kind};
+use crate::files::{self, Ask, Kind};
 use crate::gfx::*;
 use crate::picture::{Pixels, decode};
 use crate::view::Stage;
@@ -79,7 +79,7 @@ fn square(p: Pixels, side: u32) -> Pixels {
 
 fn read(path: &Path, side: u32, whole: bool, wanted: &dyn Fn() -> bool) -> Option<Pixels> {
     let fit = |p: Pixels| if whole { less(p, side, false) } else { square(p, side) };
-    let shell = |only| files::shell_small(path, (side as i32 * 3 / 2).max(256), only);
+    let shell = |ask| files::shell_small(path, (side as i32 * 3 / 2).max(256), ask);
     let kind = files::kind_by_name(path);
     let read = || {
         let mut p = decode::file(path, wanted).ok()?;
@@ -101,24 +101,42 @@ fn read(path: &Path, side: u32, whole: bool, wanted: &dyn Fn() -> bool) -> Optio
     {
         return Some(p);
     }
-    if let Some((w, h, data)) = shell(true) {
-        return Some(fit(Pixels { w, h, data }));
+    let give = |(w, h, data)| fit(Pixels { w, h, data });
+    if let Some(p) = shell(Ask::Ready) {
+        return Some(give(p));
+    }
+    // Windows takes several times as long for one it has not made before.
+    let mut dark = None;
+    match kind {
+        Some(Kind::Picture) if std::fs::metadata(path).is_ok_and(|m| m.len() < 40 << 20) => {
+            if let Some(p) = read() {
+                return Some(p);
+            }
+        }
+        Some(Kind::Video) => {
+            let mut shot = None;
+            crate::preview::first(path, 0.0, |s| shot = Some(s));
+            if let Some((_, w, h, data)) = shot {
+                let light = data.chunks_exact(4).step_by(97).any(|c| c[..3].iter().any(|v| *v > 40));
+                if light {
+                    return Some(give((w, h, data)));
+                }
+                // It begins black. Windows looks for a better moment.
+                dark = Some((w, h, data));
+            }
+        }
+        _ => {}
+    }
+    if let Some(p) = shell(Ask::Picture).or(dark) {
+        return Some(give(p));
     }
     if kind == Some(Kind::Picture)
         && let Some(p) = read()
     {
         return Some(p);
     }
-    if whole {
-        // Windows does not know every kind of video.
-        let mut shot = None;
-        if kind == Some(Kind::Video) {
-            crate::preview::first(path, 0.0, |s| shot = Some(s));
-        }
-        return shot.map(|(_, w, h, data)| fit(Pixels { w, h, data }));
-    }
     // What nobody can draw has at least its icon.
-    shell(false).map(|(w, h, data)| square(Pixels { w, h, data }, side))
+    if whole { None } else { shell(Ask::Any).map(give) }
 }
 
 /// Nothing for one that fills all of its room.
@@ -263,5 +281,34 @@ impl Drop for Smalls {
     fn drop(&mut self) {
         self.reader.inside.lock().unwrap().ended = true;
         self.reader.bell.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ODDVIEWER_SMALLS=folder cargo test --lib --profile trial how_long -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn how_long() {
+        let Some(dir) = std::env::var_os("ODDVIEWER_SMALLS") else { return };
+        unsafe {
+            use windows::Win32::System::Com::*;
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for e in std::fs::read_dir(dir).unwrap().flatten().filter(|e| e.path().is_file()) {
+            let p = e.path();
+            let time = |f: &dyn Fn() -> bool| {
+                let t = std::time::Instant::now();
+                let r = f();
+                format!("{r} {:.0} ms", t.elapsed().as_secs_f32() * 1000.0)
+            };
+            let ready = time(&|| files::shell_small(&p, 256, Ask::Ready).is_some());
+            let own = time(&|| decode::file(&p, &|| true).is_ok());
+            let film = time(&|| crate::preview::first(&p, 0.0, |_| ()).is_some());
+            let shell = time(&|| files::shell_small(&p, 256, Ask::Picture).is_some());
+            println!("{:?}: ready {ready}, own {own}, film {film}, shell {shell}", e.file_name());
+        }
     }
 }
