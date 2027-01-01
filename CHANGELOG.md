@@ -4,8 +4,8 @@
 
 ### Fixed
 
-- Scripts run again: OddViewer had put itself in front of Windows for `.js`, `.pyw`, and others, so programs that start them failed. It gives those back, and everything else that another app had before, as soon as it is updated
-- An app that you install later gets its files, also when OddViewer had them before
+- Scripts run again: OddViewer had put itself in front of Windows for `.js`, `.pyw`, and others, so programs that start them failed. It gives those back as soon as it is updated
+- OddViewer only offers itself for files that no other app opens. Where another app was, such as for `.blend` or `.sln`, Windows kept asking what to open them with. You can still choose OddViewer for them
 - An update waits until you have answered what to do with unsaved text, and does not begin while another OddViewer window is open
 - An archive inside another archive is extracted beside the outer one, and no longer to a place that is emptied when the window closes
 - "Save as" never saves another file that came to the front in the meantime

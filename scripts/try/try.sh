@@ -79,11 +79,15 @@ check "it can be read" test $? = 0
 taskkill //F //IM OddViewer.exe > /dev/null 2>&1; sleep 1
 
 own() {
-    reg query 'HKCU\Software\Classes\.geojson' -ve 2> /dev/null | grep -q OddViewer.geojson && return 0
+    reg query 'HKCU\Software\Classes\.geojson\OpenWithProgids' -v OddViewer.geojson > /dev/null 2>&1 && return 0
     reg query 'HKCR\.geojson' -s
     return 1
 }
 check "a file that nothing opened is its own" own
+# Programs start scripts by what Windows knows about their ending.
+echo 'WScript.Echo("it runs")' > try.js
+check "scripts still run" bash -c "cscript //nologo try.js | grep -q 'it runs'"
+check "scripts are still those of Windows" bash -c "reg query 'HKCR\\.js' -ve | grep -q JSFile"
 echo "== Remove it"
 "$home/Update.exe" --uninstall --silent
 check "the app is gone" gone
