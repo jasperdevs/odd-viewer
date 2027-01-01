@@ -4,7 +4,7 @@
 
 ### Better
 
-- Large files open much sooner: photos in about half the time, TIFF about 6 times and complex SVG drawings about 13 times as fast, and tables, 3D models, databases, and documents up to 3 times as fast
+- Large files open much sooner: JPEG photos in about half the time, TIFF about 6 times and complex SVG drawings about 13 times as fast, and tables, 3D models, databases, and documents up to 3 times as fast
 - The first photo is there sooner after the start, with less than half the memory
 - A folder full of photos takes less than half the work, and a third less memory
 - Searching a long text takes a few milliseconds, also when nothing is found
