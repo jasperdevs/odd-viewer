@@ -59,6 +59,12 @@ fn starts(e: &str) -> bool {
     files::in_list(ALL, e)
 }
 
+/// Scripts that Windows or a language runs by the class of their ending. OddViewer is one of the apps to choose for
+/// them, but never their class: "OddViewer.js" has no script engine, so no .js would run any more.
+fn runs(e: &str) -> bool {
+    files::in_list("js jse wsh ps1 psc1 py pyw pyc pyz pyzw pl rb rbw tcl lua php sh", e)
+}
+
 /// Every ending once, with its kind: the first list that has it counts, as in files::kind_by_name.
 fn endings() -> Vec<(Kind, &'static str)> {
     let mut seen = std::collections::HashSet::new();
@@ -71,9 +77,43 @@ fn text(key: &str) -> Option<String> {
     text_in(HKEY_CURRENT_USER, key)
 }
 
-/// Some app, for this person or for all, has given these files a class of its own.
+/// Some app, for this person or for all, has given these files a class of its own, and that class is still there.
+/// Both places are asked by themselves: together, what this person has hides what all have, so a class that OddViewer
+/// once wrote would look as if nobody else had these files.
 fn has_owner(e: &str) -> bool {
-    text_in(HKEY_CLASSES_ROOT, &format!(".{e}")).is_some_and(|c| !c.is_empty() && !c.starts_with("OddViewer."))
+    let key = format!("{CLASSES}\\.{e}");
+    [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        .into_iter()
+        .filter_map(|of| text_in(of, &key))
+        .any(|c| !c.is_empty() && !is_own(&c) && is_class(&c))
+}
+
+fn is_own(class: &str) -> bool {
+    class.get(..10).is_some_and(|c| c.eq_ignore_ascii_case("OddViewer."))
+}
+
+/// An app that is gone often leaves its name at an ending, but not the class.
+fn is_class(name: &str) -> bool {
+    let mut key = HKEY::default();
+    unsafe {
+        let there = RegOpenKeyExW(HKEY_CLASSES_ROOT, &HSTRING::from(name), None, KEY_READ, &mut key).is_ok();
+        if there {
+            let _ = RegCloseKey(key);
+        }
+        there
+    }
+}
+
+/// Whether OddViewer may be the class of an ending. `class` is what Windows uses now.
+fn is_free(e: &str, class: Option<&str>, owned: bool) -> bool {
+    !starts(e) && !runs(e) && !owned && class.is_none_or(is_own)
+}
+
+/// Gives an ending back to whoever had it before OddViewer wrote its own class there. True when there was one.
+fn give_back(e: &str) -> bool {
+    let ending = format!("{CLASSES}\\.{e}");
+    text(&ending).is_some_and(|c| is_own(&c))
+        && unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, &HSTRING::from(ending), w!("")).is_ok() }
 }
 
 fn text_in(of: HKEY, key: &str) -> Option<String> {
@@ -129,9 +169,11 @@ pub fn add() -> bool {
     let all = all_chosen();
     for (e, class) in &all {
         // Once OddViewer is in the list for an ending that nobody has, Windows already names it here.
-        let free = class.as_ref().is_none_or(|c| c.starts_with("OddViewer.") && !has_owner(e));
-        if free && !starts(e) {
+        let owned = has_owner(e);
+        if is_free(e, class.as_deref(), owned) {
             put(&format!("{CLASSES}\\.{e}"), "", &format!("OddViewer.{e}"));
+        } else if owned || starts(e) || runs(e) {
+            give_back(e);
         }
     }
     sign_older(&all);
@@ -200,6 +242,10 @@ fn sign_older(chosen: &Chosen) {
 
 /// Somebody may have given one more kind of file to a class that had the icon of another. Asked after a file is opened.
 pub fn look_again(e: &str) {
+    // An app that came after OddViewer has these files now.
+    if is_there() && has_owner(e) && give_back(e) {
+        tell();
+    }
     let Some(class) = chosen(e) else { return };
     let shared = class.eq_ignore_ascii_case(OPEN_WITH)
         || files::all_endings().iter().any(|(k, _)| class_of(*k).eq_ignore_ascii_case(&class));
@@ -347,6 +393,29 @@ mod tests {
             assert!(icon(&class_of(kind).replace("OddViewer.", "KIND-")).is_some());
         }
         assert!(icon("KIND-Any").is_some());
+    }
+
+    #[test]
+    fn never_the_class_of_what_others_have() {
+        assert!(is_free("geojson", None, false));
+        assert!(is_free("geojson", Some("OddViewer.geojson"), false));
+        assert!(!is_free("geojson", Some("Another.App"), false));
+        // What an older OddViewer took: Windows names OddViewer, but somebody else has it.
+        assert!(!is_free("blend", Some("OddViewer.blend"), true));
+        assert!(!is_free("css", None, true));
+        // Scripts must go on running, also when nothing runs them yet.
+        for e in ["js", "pyw", "ps1", "bat", "vbs"] {
+            assert!(!is_free(e, None, false) && !is_free(e, Some(&format!("OddViewer.{e}")), false), "{e}");
+        }
+        assert!(is_own("oddviewer.js") && !is_own("JSFile") && !is_own("OddViewer"));
+    }
+
+    #[test]
+    fn windows_still_has_its_scripts() {
+        // Windows has this for all, whatever an OddViewer on this computer wrote for this person.
+        assert!(has_owner("js"));
+        assert!(!has_owner("no-app-has-this-ending"));
+        assert!(is_class("JSFile") && !is_class("OddViewer.no-such-class"));
     }
 
     #[test]
