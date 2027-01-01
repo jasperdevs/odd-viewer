@@ -350,6 +350,6 @@ mod tests {
         #[allow(clippy::permissions_set_readonly_false)]
         p.set_readonly(false);
         std::fs::set_permissions(&f, p).unwrap();
-        std::fs::remove_file(&f).unwrap();
+        crate::testing::clear(&f);
     }
 }

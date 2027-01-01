@@ -293,3 +293,16 @@ pub fn seen(name: &'static str) {
 fn steps() -> String {
     STEPS.lock().unwrap().iter().map(|(n, t)| format!("{n} {t:.1}")).collect::<Vec<_>>().join(", ")
 }
+
+/// Takes away what a test made. The virus scanner of Windows may still look at it, and then it is busy for a moment.
+#[cfg(test)]
+pub fn clear(what: &std::path::Path) {
+    for _ in 0..100 {
+        let gone = if what.is_dir() { std::fs::remove_dir_all(what) } else { std::fs::remove_file(what) };
+        if gone.is_ok() || !what.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    panic!("{what:?} stays busy");
+}

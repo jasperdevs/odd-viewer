@@ -40,6 +40,10 @@ On January 1, 2027, 0.1.4 and what became 0.1.5 were measured in turns on the sa
 | A 3D model, OBJ | 69 | 33 |
 | SQLite | 16 | 8 |
 
+Seen from outside, the window with a photo is there about 100 ms after the program was started, and it was about 130 ms before.
+
+What did not help, so that nobody tries it again: reading the DLLs of Windows only when they are used, letting Windows read WebP (its decoder is faster, but loading it takes as long as it saves), and drawing several squares of a PDF at once (no faster, and its photos become grainy).
+
 Nearly the same as before: PNG, WebP, progressive JPEG, PDF, Markdown, ZIP, showing the next photo, and drawing the window. The JPEG of 130 megapixels takes about one second more of all cores together, because they all work on it at once.
 
 Nothing was compared with other apps. Don't write that OddViewer is faster than one until somebody has measured it.

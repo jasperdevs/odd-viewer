@@ -1794,7 +1794,7 @@ mod tests {
             std::fs::write(&f, &d).unwrap();
             assert!(read_file(&f).unwrap() == d);
         }
-        std::fs::remove_file(&f).unwrap();
+        crate::testing::clear(&f);
         assert!(read_file(&f).is_err());
     }
 

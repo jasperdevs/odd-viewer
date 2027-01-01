@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
         let large = d.join("10K\u{2126}.TXT");
         assert!(give_name(&a, &large).is_ok());
-        std::fs::remove_dir_all(&d).unwrap();
+        crate::testing::clear(&d);
     }
 
     #[test]
@@ -391,6 +391,6 @@ mod tests {
         assert!(give_name(&a, &d.join("A.txt")).is_ok());
         assert!(give_name(&d.join("A.txt"), &d.join("c.txt")).is_ok());
         assert!(d.join("c.txt").exists() && !a.exists());
-        std::fs::remove_dir_all(&d).unwrap();
+        crate::testing::clear(&d);
     }
 }

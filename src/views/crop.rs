@@ -465,6 +465,6 @@ mod tests {
             assert!(why.contains("uses the file") && f.exists(), "{why}");
             drop(held);
         }
-        std::fs::remove_dir_all(&d).unwrap();
+        crate::testing::clear(&d);
     }
 }

@@ -516,7 +516,7 @@ mod windows_library {
             });
             assert!(cut.is_err(), "{name}");
         }
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::testing::clear(&dir);
     }
 
     #[test]

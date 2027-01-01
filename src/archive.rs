@@ -170,7 +170,7 @@ mod tests {
         let to = extract(&p[0], None, &Work::default()).unwrap();
         assert_eq!(to, dir.join("inner"));
         assert_eq!(std::fs::read_to_string(to.join("b.txt")).unwrap(), "two");
-        std::fs::remove_dir_all(&dir).unwrap();
+        crate::testing::clear(&dir);
     }
 
     #[test]
@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(extract(&g, None, &Work::default()), Err(LOCKED.into()));
         assert_eq!((unlock(&g, "no"), unlock(&g, "word")), (Ok(false), Ok(true)));
         assert_eq!(read(extract(&g, None, &Work::default()).unwrap().join("x.txt")), "secret");
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::testing::clear(&dir);
     }
 
     /// ODDVIEWER_ZIPS=folder cargo test --lib --profile trial measure -- --ignored --nocapture
@@ -318,6 +318,6 @@ mod tests {
         std::fs::write(&zip_file, bad).unwrap();
         let (_, how, to) = take("bad");
         assert!(how.is_err() && !to.join("long.bin").exists() && !to.join("0/long.bin").exists());
-        std::fs::remove_dir_all(dir).unwrap();
+        crate::testing::clear(&dir);
     }
 }
