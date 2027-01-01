@@ -1,5 +1,24 @@
 # What's new
 
+## 0.1.4
+
+### Fixed
+
+- Scripts run again: OddViewer had put itself in front of Windows for `.js`, `.pyw`, and others, so programs that start them failed. It gives those back, and everything else that another app had before, as soon as it is updated
+- An app that you install later gets its files, also when OddViewer had them before
+- An update waits until you have answered what to do with unsaved text, and does not begin while another OddViewer window is open
+- An archive inside another archive is extracted beside the outer one, and no longer to a place that is emptied when the window closes
+- "Save as" never saves another file that came to the front in the meantime
+- Deleting text while the mouse still selects it, and moving the frame of a crop after choosing a shape, no longer end the program
+- What you type while the next file is loading is not lost, and a tab never shows the file before
+- Renaming never replaces a file whose name only looks the same
+- Two files in an archive whose names differ only in large and small letters each open as themselves
+- An archive that was extracting while you looked at a file in it can be used again afterwards
+- Tables with inches such as 5" in them have all their rows
+- Pages and mails with > inside an attribute are read right
+- 3D models open without their colors when those lie elsewhere, and one broken corner no longer spoils the rest
+- Small files that are made to fill the memory or never to end are stopped
+
 ## 0.1.3
 
 ### New

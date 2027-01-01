@@ -42,7 +42,9 @@ fn moved(from: Part, edges: u8, dx: f32, dy: f32, size: (f32, f32), shape: f32) 
     let [mut l, mut t, mut r, mut b] = from;
     let (w, h) = size;
     if edges == ALL {
-        let (dx, dy) = (dx.round().clamp(-l, w - r), dy.round().clamp(-t, h - b));
+        // A part that is as large as the picture can be a hair larger, and clamp does not take that.
+        let within = |d: f32, low: f32, high: f32| d.round().clamp(low.min(0.0), high.max(0.0));
+        let (dx, dy) = (within(dx, -l, w - r), within(dy, -t, h - b));
         return [l + dx, t + dy, r + dx, b + dy];
     }
     let least = 8f32.min(w).min(h);
@@ -124,7 +126,7 @@ impl Crop {
         if q > 0.0 {
             let (w, h) = self.size;
             let nw = w.min(h * q);
-            let nh = nw / q;
+            let nh = (nw / q).min(h);
             self.part = [(w - nw) / 2.0, (h - nh) / 2.0, (w + nw) / 2.0, (h + nh) / 2.0];
         }
     }
@@ -390,6 +392,25 @@ mod tests {
                     assert!(p[0] >= 0.0 && p[1] >= 0.0 && p[2] <= 400.0 && p[3] <= 300.0, "{e} {dx} {q} {p:?}");
                     assert!(p[2] - p[0] >= 3.0 && p[3] - p[1] >= 3.0, "{e} {dx} {q} {p:?}");
                     assert!(q == 0.0 || ((p[2] - p[0]) / (p[3] - p[1]) - q).abs() < 0.01, "{e} {dx} {q} {p:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_shape_can_be_moved_in_every_picture() {
+        for h in 100..3000 {
+            for w in [h * 3 / 2, h * 2, h * 8 / 5, h * 9 / 10] {
+                for (_, shape) in SHAPES {
+                    let mut c = Crop::new((w as f32, h as f32));
+                    c.take_shape(shape);
+                    c.nudge(1.0, 1.0);
+                    c.nudge(-9.0, -9.0);
+                    let [l, t, r, b] = c.part;
+                    assert!(
+                        l >= -0.01 && t >= -0.01 && r <= w as f32 + 0.01 && b <= h as f32 + 0.01,
+                        "{w}x{h} {shape}"
+                    );
                 }
             }
         }

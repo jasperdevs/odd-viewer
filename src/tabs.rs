@@ -118,7 +118,10 @@ impl App {
         self.leave_view();
         // What is still being read for it is thrown away.
         self.turn += 1;
-        self.pending = None;
+        if self.pending.take().is_some() && !self.unsaved() {
+            // What is on the screen is still the file before. This one is read when its tab is.
+            (self.view, self.changed) = (None, None);
+        }
         (self.menu, self.question, self.leaving) = (None, None, None);
         (self.spot, self.here, self.then) = (None, None, None);
         (self.ui.focus, self.ui.ring) = (0, false);

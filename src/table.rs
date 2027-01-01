@@ -27,10 +27,23 @@ pub trait Far: Send + Sync {
 /// Which row starts where. A row can go over several lines when it is in quotes.
 fn rows_of(d: &[u8]) -> Vec<u32> {
     let mut starts = vec![0u32];
-    let mut inside = false;
+    let (mut inside, mut pair) = (false, None);
     for i in memchr::memchr2_iter(b'"', b'\n', d) {
         if d[i] == b'"' {
-            inside = !inside;
+            if inside {
+                if pair == Some(i) {
+                    continue;
+                }
+                // Two of them are one that belongs to the words.
+                if d.get(i + 1) == Some(&b'"') {
+                    pair = Some(i + 1);
+                } else {
+                    inside = false;
+                }
+            } else {
+                // Only at the beginning of a cell. In 5" it is an inch.
+                inside = i == 0 || matches!(d[i - 1], b',' | b';' | b'\t' | b'|' | b'\n');
+            }
         } else if !inside && i + 1 < d.len() {
             starts.push(i as u32 + 1);
         }
@@ -253,6 +266,10 @@ mod tests {
         assert_eq!((s.height(), s.width()), (3, 2));
         assert_eq!(s.row(1), ["x\"y\n;", "2"]);
         assert_eq!(s.row(2), ["3", "4"]);
+        let s = Sheet::from_text(b"size,name\n5\" pipe,a\n6\" pipe,b\n".to_vec(), false);
+        assert_eq!((s.height(), s.row(1)), (3, vec!["5\" pipe".to_string(), "a".into()]));
+        let s = Sheet::from_text(b"a,b\n\"\"\"x\n\"\"\",\"\"\n3,4".to_vec(), false);
+        assert_eq!((s.height(), s.row(1)), (3, vec!["\"x\n\"".to_string(), "".into()]));
         let s = Sheet::from_text(b"a,b\n\"x,1\n2,3".to_vec(), false);
         assert_eq!(s.height(), 3);
         assert_eq!(Sheet::from_text(vec![], false).height(), 0);

@@ -281,6 +281,11 @@ impl TextView {
         let first = self.lines.replace(r, new);
         self.states.truncate(first + 1);
         self.set.retain(|i, _| *i < first);
+        // The button may still be down. What it points at is not the same any more, or not even there.
+        self.selecting = false;
+        if self.top >= self.lines.len() {
+            (self.top, self.off) = (self.lines.len() - 1, 0.0);
+        }
         self.found.clear();
         if self.finding && self.lines.text.len() < 8 << 20 {
             self.found = find_all(&self.lines.text, &self.field.text, 100_000);

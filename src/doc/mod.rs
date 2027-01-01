@@ -119,3 +119,43 @@ pub fn to_text(all: &[Block]) -> String {
     };
     all.iter().map(part).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
+
+/// How much all pictures of one document may take. It can name the same large one a hundred thousand times.
+pub struct Room(std::cell::Cell<u64>);
+
+impl Default for Room {
+    fn default() -> Room {
+        Room(std::cell::Cell::new(400 << 20))
+    }
+}
+
+impl Room {
+    pub fn left(&self) -> u64 {
+        self.0.get()
+    }
+
+    /// Says no when there is not so much left.
+    pub fn take(&self, n: u64) -> Option<()> {
+        self.0.set(self.0.get().checked_sub(n)?);
+        Some(())
+    }
+
+    pub fn copy(&self, d: &[u8]) -> Option<Vec<u8>> {
+        self.take(d.len() as u64)?;
+        Some(d.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_end_somewhere() {
+        let room = Room(std::cell::Cell::new(5));
+        assert_eq!(room.copy(b"abc"), Some(b"abc".to_vec()));
+        assert_eq!(room.copy(b"abc"), None);
+        assert_eq!(room.copy(b"ab"), Some(b"ab".to_vec()));
+        assert_eq!(room.left(), 0);
+    }
+}

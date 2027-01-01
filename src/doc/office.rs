@@ -1,6 +1,6 @@
 //! Word, PowerPoint, and the files of LibreOffice: what is written in them, with their pictures and tables.
 
-use super::web::{open, part, text, tidy};
+use super::web::{open, picture, text, tidy};
 use super::xml::{Node, read};
 use super::*;
 use std::collections::HashMap;
@@ -32,6 +32,7 @@ fn links(z: &web::Zip, of: &str) -> Links {
 
 struct Word<'a> {
     z: &'a web::Zip<'a>,
+    room: Room,
     links: Links,
     /// The level of a heading for each style.
     headings: HashMap<String, u8>,
@@ -91,7 +92,7 @@ impl Word<'_> {
 
     fn picture(&mut self, n: &Node, runs: &mut Runs) {
         let to = n.find("blip").and_then(|b| b.attr("embed")).or(n.find("imagedata").and_then(|b| b.attr("id")));
-        if let Some(d) = to.and_then(|t| self.links.get(t)).and_then(|p| part(self.z, p)) {
+        if let Some(d) = to.and_then(|t| self.links.get(t)).and_then(|p| picture(self.z, p, &self.room)) {
             self.end(runs, None);
             self.out.push(Block::Picture(d));
         }
@@ -225,7 +226,15 @@ pub fn docx(data: &[u8]) -> Option<Vec<Block>> {
             }
         }
     }
-    let mut w = Word { links: links(&z, main), z: &z, headings, numbers, counts: HashMap::new(), out: vec![] };
+    let mut w = Word {
+        links: links(&z, main),
+        z: &z,
+        room: Room::default(),
+        headings,
+        numbers,
+        counts: HashMap::new(),
+        out: vec![],
+    };
     w.body(doc.kid("document")?);
     Some(w.out)
 }
@@ -238,6 +247,7 @@ pub fn pptx(data: &[u8]) -> Option<Vec<Block>> {
     let mut ids = vec![];
     show.all("sldId", &mut ids);
     let mut out = vec![];
+    let room = Room::default();
     for (i, id) in ids.iter().enumerate() {
         // Two attributes are called id. The one with letters leads to the file.
         let Some(name) = id.attrs.iter().filter(|a| a.0 == "id").find_map(|a| to.get(&a.1)) else { continue };
@@ -248,7 +258,7 @@ pub fn pptx(data: &[u8]) -> Option<Vec<Block>> {
         }
         let label = Run { text: format!("Slide {}", i + 1), ..Default::default() };
         out.push(Block::Heading(4, vec![label]));
-        let mut w = Slide { z: &z, links: to, out: vec![] };
+        let mut w = Slide { z: &z, room: &room, links: to, out: vec![] };
         w.shapes(&slide);
         out.extend(w.out);
     }
@@ -257,6 +267,7 @@ pub fn pptx(data: &[u8]) -> Option<Vec<Block>> {
 
 struct Slide<'a> {
     z: &'a web::Zip<'a>,
+    room: &'a Room,
     links: Links,
     out: Vec<Block>,
 }
@@ -276,7 +287,7 @@ impl Slide<'_> {
                 }
                 "pic" => {
                     let to = k.find("blip").and_then(|b| b.attr("embed")).and_then(|e| self.links.get(e));
-                    if let Some(d) = to.and_then(|p| part(self.z, p)) {
+                    if let Some(d) = to.and_then(|p| picture(self.z, p, self.room)) {
                         self.out.push(Block::Picture(d));
                     }
                 }
@@ -339,6 +350,7 @@ impl Slide<'_> {
 
 struct Open<'a> {
     z: &'a web::Zip<'a>,
+    room: Room,
     styles: HashMap<String, Style>,
     out: Vec<Block>,
 }
@@ -364,7 +376,8 @@ impl Open<'_> {
     }
 
     fn frame(&mut self, k: &Node) {
-        if let Some(d) = k.kid("image").and_then(|i| i.attr("href")).and_then(|h| part(self.z, &tidy(h))) {
+        if let Some(d) = k.kid("image").and_then(|i| i.attr("href")).and_then(|h| picture(self.z, &tidy(h), &self.room))
+        {
             self.out.push(Block::Picture(d));
         }
         if let Some(b) = k.kid("text-box") {
@@ -448,7 +461,7 @@ pub fn open_document(data: &[u8]) -> Option<Vec<Block>> {
             Some((s.attr("name")?.to_string(), style))
         })
         .collect();
-    let mut o = Open { z: &z, styles, out: vec![] };
+    let mut o = Open { z: &z, room: Room::default(), styles, out: vec![] };
     o.body(doc.find("body")?, 0);
     Some(o.out)
 }

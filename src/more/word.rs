@@ -2,7 +2,7 @@
 
 use super::cfb::Cfb;
 use super::*;
-use crate::doc::{Runs, office, rtf};
+use crate::doc::{Room, Runs, office, rtf};
 use std::collections::HashMap;
 
 /// More letters than the longest book. A damaged file can ask for more.
@@ -322,6 +322,7 @@ fn read(c: &Cfb, main: &[u8], flags: u16) -> Option<Vec<Block>> {
         }
         c
     });
+    let room = Room::default();
     let mut m = Maker {
         out: vec![],
         runs: Runs::default(),
@@ -389,7 +390,9 @@ fn read(c: &Cfb, main: &[u8], flags: u16) -> Option<Vec<Block>> {
                     let picture = look.picture.and_then(|p| {
                         let d = data.get(p as usize..)?;
                         let n = le32(d, 0)? as usize;
-                        pictures::first_inside(d.get(..n.min(d.len()))?)
+                        let p = pictures::first_inside(d.get(..n.min(d.len()))?)?;
+                        room.take(p.len() as u64)?;
+                        Some(p)
                     });
                     m.out.extend(picture.map(Block::Picture));
                 }

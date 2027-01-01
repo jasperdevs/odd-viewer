@@ -1,11 +1,7 @@
 //! Pages of the web that lie on this PC. Only what lies beside a page is shown with it, and nothing is ever fetched.
 
 use super::*;
-use crate::doc::{mail, markdown::unbase64, web};
-use std::cell::Cell;
-
-/// All pictures of a page together. A page can name the same large one a thousand times.
-const MOST: u64 = 400 << 20;
+use crate::doc::{Room, mail, markdown::unbase64, web};
 
 /// Do these first bytes begin a page?
 pub fn is_page(head: &[u8]) -> bool {
@@ -21,14 +17,14 @@ pub fn written(src: &str) -> Option<Vec<u8>> {
 }
 
 pub fn page(d: Vec<u8>, folder: Option<&Path>) -> Vec<Block> {
-    let room = Cell::new(MOST);
+    let room = Room::default();
     let picture = |src: &str| {
         if src.starts_with("data:") {
             return written(src);
         }
         let p = crate::files::named_in(folder?, src.split(['?', '#']).next()?, true)?;
         let n = std::fs::metadata(&p).ok().filter(|m| m.is_file())?.len();
-        room.set(room.get().checked_sub(n)?);
+        room.take(n)?;
         std::fs::read(p).ok()
     };
     web::blocks(&declared(d), &picture)
@@ -37,6 +33,7 @@ pub fn page(d: Vec<u8>, folder: Option<&Path>) -> Vec<Block> {
 /// A page that a browser saved with everything in one file. It is written like a mail.
 pub fn saved(d: &[u8]) -> Option<Vec<Block>> {
     let f = mail::parts(d);
+    let room = Room::default();
     let picture = |src: &str| {
         if src.starts_with("data:") {
             return written(src);
@@ -44,7 +41,7 @@ pub fn saved(d: &[u8]) -> Option<Vec<Block>> {
         let id = src.strip_prefix("cid:").unwrap_or(src);
         // Most name the whole address, and some only the end of it.
         let exact = f.pictures.iter().find(|p| p.0 == id || p.1 == src);
-        exact.or_else(|| f.pictures.iter().find(|p| src.len() > 4 && p.1.ends_with(src))).map(|p| p.2.clone())
+        exact.or_else(|| f.pictures.iter().find(|p| src.len() > 4 && p.1.ends_with(src))).and_then(|p| room.copy(&p.2))
     };
     let all = web::blocks(&f.web?, &picture);
     Some(all)

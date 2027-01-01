@@ -912,7 +912,9 @@ impl App {
                     {
                         if self.ui.in_field() {
                             self.ui.typed.push(Typed::Char(c));
-                        } else if let Some(v) = &mut self.view {
+                        } else if self.pending.is_none()
+                            && let Some(v) = &mut self.view
+                        {
                             v.typed(c);
                         }
                         self.dirty = true;
@@ -982,7 +984,7 @@ impl App {
                     return Some(LRESULT(0));
                 }
                 WM_CLOSE => {
-                    if self.keeps_window() {
+                    if self.keeps_window() || !crate::update::may_go() {
                         return done;
                     }
                     self.leave_view();
@@ -1346,7 +1348,7 @@ impl App {
     }
 
     /// The same file in another way: as text, as bytes.
-    fn open_as(&mut self, how: views::As) {
+    pub fn open_as(&mut self, how: views::As) {
         let Some(p) = self.path.clone() else { return };
         if self.keeps_open(move |a| a.open_as(how)) {
             return;
@@ -1926,14 +1928,20 @@ impl App {
                 return false;
             }
             if !m.alt {
-                if self.view.as_mut().is_some_and(|v| v.key(key, m)) {
+                // The next file is about to take its place, and what is changed now would be lost.
+                let wait = self.pending.is_some();
+                if !wait && self.view.as_mut().is_some_and(|v| v.key(key, m)) {
                     return true;
                 }
                 if !m.ctrl && matches!(key, 0x20 | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2) {
                     return false;
                 }
+                if wait && !m.ctrl && matches!(k, VK_BACK | VK_DELETE | VK_RETURN | VK_TAB) {
+                    return true;
+                }
             }
         }
+        let waits = self.pending.is_some();
         if k == VK_TAB && !m.ctrl {
             self.ui.tab(m.shift);
             return true;
@@ -1941,7 +1949,7 @@ impl App {
         if matches!(k, VK_RETURN | VK_SPACE) && self.ui.ring && !m.alt && self.ui.press_focused() {
             return true;
         }
-        if self.view.as_mut().is_some_and(|v| v.key(key, m)) {
+        if self.view.as_mut().is_some_and(|v| !(waits && v.edits()) && v.key(key, m)) {
             return true;
         }
         let video = matches!(self.kind, Kind::Video | Kind::Audio);
@@ -2176,6 +2184,10 @@ impl App {
                 let to = files::ask_where_to_save(HWND(hwnd as *mut _), &name);
                 post(move |a| {
                     let Some(to) = to else { return };
+                    // While it asked, another file may have come to the front. That one was not meant.
+                    if a.path.as_ref() != Some(&path) || a.pending.is_some() {
+                        return a.say("Not saved, because another file was opened");
+                    }
                     match a.view.as_mut().map(|v| v.save(Some(&to))) {
                         Some(Ok(words)) => {
                             a.say(words);

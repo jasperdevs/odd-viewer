@@ -17,10 +17,14 @@ pub enum State {
     /// Unpacked by hand, so there is nothing that could put a new one in its place.
     Alone,
     NoAnswer,
+    /// The update ends every OddViewer, and another one may have something that is not saved.
+    Others,
 }
 
 static STATE: Mutex<State> = Mutex::new(State::Quiet);
 static FOUND: Mutex<Option<Box<UpdateInfo>>> = Mutex::new(None);
+/// It is here, and takes the place of this one as soon as the window has agreed to close.
+static READY: Mutex<Option<Box<UpdateInfo>>> = Mutex::new(None);
 
 pub fn state() -> State {
     STATE.lock().unwrap().clone()
@@ -55,20 +59,43 @@ pub fn look() {
 
 /// Gets it, closes this one, and starts the new one.
 pub fn get() {
-    let Some(u) = FOUND.lock().unwrap().take() else { return };
+    if crate::window::others() {
+        return set(State::Others);
+    }
+    let Some(u) = FOUND.lock().unwrap().clone() else { return };
     set(State::Getting);
     std::thread::spawn(move || {
-        let done = manager().and_then(|m| {
-            m.download_updates(&u, None)?;
-            crate::peek::stop();
-            m.wait_exit_then_apply_updates(&*u, false, true, ["--settings"])
-        });
-        match done {
+        match manager().and_then(|m| m.download_updates(&u, None)) {
             // The normal way out, so that settings and places are saved.
-            Ok(()) => crate::app::close_all(),
+            Ok(()) => {
+                let version = u.TargetFullRelease.Version.clone();
+                *READY.lock().unwrap() = Some(u);
+                // The window may ask about something that is not saved, and stay.
+                set(State::There(version));
+                crate::app::close_all();
+            }
             Err(_) => set(State::NoAnswer),
         }
     });
+}
+
+/// The window has nothing more to ask and is about to go. From here on the update waits only a minute, and then ends
+/// what still runs, so it must not begin sooner. Says no when the window should stay, and never twice.
+pub fn may_go() -> bool {
+    let Some(u) = READY.lock().unwrap().take() else { return true };
+    if crate::window::others() {
+        set(State::Others);
+        return false;
+    }
+    crate::peek::stop();
+    if manager().and_then(|m| m.wait_exit_then_apply_updates(&*u, false, true, ["--settings"])).is_ok() {
+        return true;
+    }
+    if crate::settings::Settings::load().yes(crate::peek::SETTING) {
+        crate::peek::start();
+    }
+    set(State::NoAnswer);
+    false
 }
 
 /// Setup calls the program at certain moments. A normal start does not come here, so it loses no time.

@@ -441,6 +441,20 @@ pub fn screen_profile(hwnd: HWND) -> Option<Vec<u8>> {
     }
 }
 
+/// Is another OddViewer open, in a program of its own?
+pub fn others() -> bool {
+    let mut last = None;
+    while let Ok(w) = unsafe { FindWindowExW(None, last, crate::app::CLASS, None) } {
+        let mut of = 0;
+        unsafe { GetWindowThreadProcessId(w, Some(&mut of)) };
+        if of != std::process::id() && unsafe { IsWindowVisible(w) }.as_bool() {
+            return true;
+        }
+        last = Some(w);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

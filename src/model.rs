@@ -98,6 +98,21 @@ impl Model {
     }
 }
 
+impl Model {
+    /// A triangle with a corner that is nowhere becomes one that nobody sees. If only the corner went, all that come
+    /// after it would be put together wrong.
+    fn leave_out_broken(&mut self) {
+        let good = |c: &Corner| c.at.iter().all(|v| v.is_finite());
+        if self.points || self.corners.iter().all(good) {
+            return;
+        }
+        let Some(one) = self.corners.iter().copied().find(good) else { return self.corners.clear() };
+        for t in self.corners.chunks_mut(3).filter(|t| !t.iter().all(good)) {
+            t.fill(one);
+        }
+    }
+}
+
 pub fn read(path: &Path) -> Result<Model, String> {
     let data = std::fs::read(path).map_err(|e| decode::why(&e))?;
     let mut m = match crate::files::ends_with(path).as_str() {
@@ -108,7 +123,7 @@ pub fn read(path: &Path) -> Result<Model, String> {
         _ => gltf(&data, path),
     }
     .ok_or(decode::DAMAGED)?;
-    m.corners.retain(|c| m.points || c.at.iter().all(|v| v.is_finite()));
+    m.leave_out_broken();
     if m.corners.is_empty() {
         return Err("There is nothing to see in it.".into());
     }
@@ -185,7 +200,9 @@ fn obj(d: &[u8], path: &Path) -> Option<Model> {
             }
             "mtllib" => {
                 let mut name = String::new();
-                for l in std::fs::read(beside(folder, rest.trim())?)
+                // Without its colors it can still be seen.
+                for l in beside(folder, rest.trim())
+                    .and_then(|p| std::fs::read(p).ok())
                     .map(|b| String::from_utf8_lossy(&b).into_owned())
                     .unwrap_or_default()
                     .lines()
@@ -660,6 +677,24 @@ mod tests {
         let s = b"ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n";
         assert_eq!(ply(s).unwrap().corners.len(), 6);
         assert!(ply(b"ply\nformat ascii 1.0\nelement vertex 9\nproperty float x\nend_header\n1").is_none());
+    }
+
+    #[test]
+    fn a_broken_corner_takes_only_its_triangle() {
+        let t = |x: f32| [[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]];
+        let mut m = Model::default();
+        m.flat([t(1.0)[0], [f32::NAN; 3], t(1.0)[2]], GREY);
+        m.flat(t(2.0), GREY);
+        m.leave_out_broken();
+        assert_eq!(m.corners.len(), 6);
+        assert!(m.corners[..3].iter().all(|c| c.at == [1.0, 0.0, 0.0]));
+        assert!(m.corners[3..].iter().all(|c| c.at[0] == 2.0));
+    }
+
+    #[test]
+    fn colors_from_elsewhere_are_left_out() {
+        let d = b"mtllib C:\\work\\car.mtl\nmtllib ../x.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        assert_eq!(obj(d, Path::new("C:/a/b.obj")).unwrap().corners.len(), 3);
     }
 
     #[test]

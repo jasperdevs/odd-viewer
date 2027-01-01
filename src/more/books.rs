@@ -328,6 +328,8 @@ struct Huff<'a> {
     short: Vec<(u32, bool, u64)>,
     long: Vec<(u64, u64)>,
     pieces: Vec<(&'a [u8], bool)>,
+    /// How many codes are still read. Pieces can stand for each other again and again without a single letter.
+    left: std::cell::Cell<u32>,
 }
 
 impl<'a> Huff<'a> {
@@ -361,13 +363,15 @@ impl<'a> Huff<'a> {
                 pieces.push((cut(l, at + 2, (n & 0x7fff) as usize)?, n & 0x8000 != 0));
             }
         }
-        Some(Huff { short, long, pieces })
+        Some(Huff { short, long, pieces, left: std::cell::Cell::new(100_000_000) })
     }
 
     fn unpack(&self, d: &[u8], out: &mut Vec<u8>, deep: u8) {
         let mut at = 0u64;
         let end = d.len() as u64 * 8;
         while at < end && out.len() <= MOST {
+            let Some(left) = self.left.get().checked_sub(1) else { return };
+            self.left.set(left);
             let byte = (at / 8) as usize;
             let mut b = [0u8; 8];
             let n = (d.len() - byte).min(8);

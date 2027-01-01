@@ -2,6 +2,7 @@
 
 use crate::unpack::{Archive, DAMAGED};
 pub use crate::unpack::{Entry, LOCKED, STOPPED, Work, extract, unlock};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -79,7 +80,22 @@ pub(crate) fn folder_for(path: &Path) -> PathBuf {
     let mut h = std::hash::DefaultHasher::new();
     path.hash(&mut h);
     std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).hash(&mut h);
-    place().join(format!("{:x}", h.finish()))
+    let folder = place().join(format!("{:x}", h.finish()));
+    FROM.lock().unwrap().entry(folder.clone()).or_insert_with(|| path.to_owned());
+    folder
+}
+
+/// Which archive each folder in our place is for.
+static FROM: Mutex<BTreeMap<PathBuf, PathBuf>> = Mutex::new(BTreeMap::new());
+
+/// For an archive that was inside another one: the one that really lies in a folder of this person.
+pub fn outermost(path: &Path) -> PathBuf {
+    let from = FROM.lock().unwrap();
+    let mut path = path.to_owned();
+    while let Some(outer) = path.ancestors().find_map(|p| from.get(p)) {
+        path = outer.clone();
+    }
+    path
 }
 
 /// Takes files out and says where they are, in the same order.
@@ -126,6 +142,35 @@ mod tests {
         assert_eq!(safe("C:\\a\\b"), PathBuf::from("C_/a/b"));
         assert_eq!(safe("a/con.txt"), PathBuf::from("a/_con.txt"));
         assert_eq!(safe(".."), PathBuf::from("file"));
+    }
+
+    #[test]
+    fn an_archive_in_an_archive() {
+        let dir = std::env::temp_dir().join(format!("oddviewer-nested-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack = |files: &[(&str, &[u8])]| {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+            for (n, d) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(d).unwrap();
+            }
+            z.finish().unwrap().into_inner()
+        };
+        let outer = dir.join("outer.zip");
+        let inner = pack(&[("a.txt", b"one"), ("b.txt", b"two")]);
+        std::fs::write(&outer, pack(&[("inner.zip", &inner), ("Read.txt", b"large"), ("read.txt", b"small")])).unwrap();
+        // Two names that Windows takes for one are still two files.
+        for (name, is) in [("Read.txt", "large"), ("read.txt", "small"), ("Read.txt", "large")] {
+            let p = take(&outer, &[name.to_string()]).unwrap();
+            assert_eq!(std::fs::read_to_string(&p[0]).unwrap(), is);
+        }
+        // What comes out of the inner one lies beside the outer one, and not where all is removed at the end.
+        let p = take(&outer, &["inner.zip".to_string()]).unwrap();
+        assert!(p[0].starts_with(place()));
+        let to = extract(&p[0], None, &Work::default()).unwrap();
+        assert_eq!(to, dir.join("inner"));
+        assert_eq!(std::fs::read_to_string(to.join("b.txt")).unwrap(), "two");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

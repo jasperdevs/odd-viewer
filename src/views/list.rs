@@ -232,8 +232,11 @@ impl ListView {
         }
         let work = Arc::new(Work::default());
         self.work = Some(work.clone());
+        let ended = work.clone();
         let (path, again) = (self.path.clone(), only.clone());
         archive::start(self.path.clone(), only, work, move |r| {
+            // This list may be behind another file or in another tab. It looks here when it is back.
+            ended.end();
             // The window may be gone by now, and then nobody takes this.
             if let Ok(to) = &r
                 && !crate::app::is_test()
@@ -318,6 +321,7 @@ impl ListView {
 impl View for ListView {
     fn paint(&mut self, st: &mut Stage) {
         self.area = st.area;
+        self.work.take_if(|w| w.is_over());
         if let Some(l) = &mut self.lock {
             if crate::views::ask_password(st, &mut l.field, l.wrong, l.trying, &mut l.asked) {
                 l.trying = true;

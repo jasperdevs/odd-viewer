@@ -4,6 +4,8 @@ use super::*;
 
 const DEEPEST: u8 = 40;
 const MOST: usize = 100_000;
+/// How many bytes of it are looked at, also when there is nothing to show for them.
+const WORK: usize = 256 << 20;
 
 struct Reader<'a> {
     d: &'a [u8],
@@ -11,6 +13,7 @@ struct Reader<'a> {
     wide: usize,
     table: usize,
     many: usize,
+    left: usize,
     out: Vec<Block>,
 }
 
@@ -27,6 +30,7 @@ pub fn blocks(d: &[u8]) -> Option<Vec<Block>> {
         wide: t[7].clamp(1, 8) as usize,
         table: number(&t[24..32]) as usize,
         many: number(&t[8..16]) as usize,
+        left: WORK,
         out: vec![],
     };
     r.show(number(&t[16..24]) as usize, "", 0)?;
@@ -80,6 +84,7 @@ impl Reader<'_> {
         if deep > DEEPEST || self.out.len() > MOST {
             return None;
         }
+        self.left = self.left.checked_sub(64 + name.len())?;
         let (b, at, n) = self.at(i)?;
         let list = matches!(b >> 4, 10 | 12 | 13);
         let mut words = vec![];
@@ -97,6 +102,7 @@ impl Reader<'_> {
             10 | 12 => format!("{n} {}", if n == 1 { "entry" } else { "entries" }),
             _ => self.words(i)?,
         };
+        self.left = self.left.checked_sub(what.len())?;
         if !what.is_empty() {
             words.extend(runs(&format!("{}{what}", if name.is_empty() { "" } else { "  " })));
         }
@@ -147,5 +153,25 @@ mod tests {
         let mut own = d.clone();
         own[23] = 4;
         blocks(&own);
+    }
+
+    #[test]
+    fn nothing_in_nothing_ends() {
+        // 39 lists, each with the next one in it twice, and not one of them has a name.
+        let mut d = b"bplist00".to_vec();
+        let mut places = vec![];
+        for i in 0..39u8 {
+            places.push(d.len() as u8);
+            d.extend([0xd2, 39, 39, i + 1, i + 1]);
+        }
+        places.push(d.len() as u8);
+        d.push(0x50);
+        let table = d.len() as u64;
+        d.extend(&places);
+        d.extend([0, 0, 0, 0, 0, 0, 1, 1]);
+        for v in [40u64, 0, table] {
+            d.extend(v.to_be_bytes());
+        }
+        assert!(blocks(&d).is_none());
     }
 }

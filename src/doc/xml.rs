@@ -61,6 +61,7 @@ pub fn read(s: &str, web: bool) -> Node {
             open.last_mut().unwrap().kids.push(n);
         }
     };
+    let mut alone_quotes = vec![];
     while at < b.len() {
         let next = memchr::memchr(b'<', &b[at..]).map_or(b.len(), |i| at + i);
         if next > at {
@@ -93,17 +94,26 @@ pub fn read(s: &str, web: bool) -> Node {
             continue;
         }
         // The end of the tag is the first > that is not inside a text.
-        let (mut i, mut quote) = (next + 1, 0u8);
+        let (mut i, mut quote, mut before, mut first) = (next + 1, 0u8, 0u8, None);
         while i < b.len() {
             match b[i] {
-                c if quote != 0 && c == quote => {
-                    quote = 0;
-                }
-                b'"' | b'\'' => quote = b[i],
+                c if quote != 0 && c == quote => quote = 0,
+                b'>' if quote != 0 => first = first.or(Some(i)),
+                _ if quote != 0 => {}
+                // Only a value is in quotes. Anywhere else it is a slip, and has no end.
+                c @ (b'"' | b'\'') if before == b'=' && !alone_quotes.contains(&c) => (quote, first) = (c, None),
                 b'>' => break,
                 _ => {}
             }
+            if !b[i].is_ascii_whitespace() {
+                before = b[i];
+            }
             i += 1;
+        }
+        if quote != 0 {
+            // There is no second one in all that follows, so nobody has to look for it again.
+            alone_quotes.push(quote);
+            i = first.unwrap_or(i);
         }
         let tag = &s[next + 1..i.min(b.len())];
         at = (i + 1).min(b.len());
@@ -296,6 +306,18 @@ mod tests {
         assert_eq!(n.kids.iter().filter(|k| k.name == "p").count(), 2);
         assert_eq!(n.kid("ul").unwrap().kids.len(), 2);
         assert!(n.words().contains("1 < 2 & 3"));
+    }
+
+    #[test]
+    fn a_tag_does_not_end_inside_quotes() {
+        let n = read("<a title=\"Next > it's\" href='x>y'>go</a><p class=\"[&>svg]\">z</p>", true);
+        let a = n.kid("a").unwrap();
+        assert_eq!((a.attr("title"), a.attr("href"), a.words().as_str()), (Some("Next > it's"), Some("x>y"), "go"));
+        assert_eq!(n.kid("p").unwrap().words(), "z");
+        // A slip of the pen does not take the rest of the page with it.
+        let n = read("<p class=\"a>one</p><p title=it's>two</p><p '>three</p>", true);
+        let all: Vec<_> = n.kids.iter().map(|k| k.words()).collect();
+        assert_eq!(all, ["one", "two", "three"]);
     }
 
     #[test]

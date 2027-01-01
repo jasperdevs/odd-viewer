@@ -1253,6 +1253,7 @@ impl Side {
             (Updates, update::State::Getting) => "Getting it. OddViewer opens again when it is done.".into(),
             (Updates, update::State::Alone) => "This copy was unpacked by hand. Get the new one on GitHub.".into(),
             (Updates, update::State::NoAnswer) => "GitHub does not answer. Are you online?".into(),
+            (Updates, update::State::Others) => "Close the other windows of OddViewer first.".into(),
             _ => r.text.to_string(),
         };
         let words =
@@ -1344,7 +1345,7 @@ impl Side {
             Updates => {
                 let (text, d) = match news {
                     update::State::Looking | update::State::Getting => return h,
-                    update::State::There(_) => ("Install", Does::Get),
+                    update::State::There(_) | update::State::Others => ("Install", Does::Get),
                     update::State::Alone => ("GitHub", Does::Go(RELEASES)),
                     _ => ("Look", Does::Look),
                 };

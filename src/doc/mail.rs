@@ -155,9 +155,10 @@ pub fn read(d: &[u8]) -> Option<Vec<Block>> {
     out.push(Block::Text(0, String::new(), run(&about.join("\n"))));
     out.push(Block::Line);
     if let Some(w) = f.web {
+        let room = Room::default();
         let picture = |src: &str| {
             let id = src.strip_prefix("cid:")?;
-            f.pictures.iter().find(|p| p.0 == id).map(|p| p.2.clone())
+            f.pictures.iter().find(|p| p.0 == id).and_then(|p| room.copy(&p.2))
         };
         out.extend(web::blocks(&w, &picture));
     } else if let Some(t) = f.text {

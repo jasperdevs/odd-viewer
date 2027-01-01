@@ -2,7 +2,7 @@
 
 use super::cfb::Cfb;
 use super::*;
-use crate::doc::{mail, rtf, web};
+use crate::doc::{Room, mail, rtf, web};
 
 /// A mailbox can hold many years. More mails than this nobody reads in one page.
 const MOST: usize = 2000;
@@ -125,9 +125,10 @@ pub fn outlook(d: Vec<u8>) -> Option<Vec<Block>> {
     }
     out.push(Block::Line);
     let web = m.data("10130102").map(declared).or(m.text("1013")).filter(|w| !w.trim().is_empty());
+    let room = Room::default();
     let picture = |src: &str| {
         let id = src.strip_prefix("cid:")?;
-        pictures.iter().find(|p| p.0.trim_matches(['<', '>', '\0']) == id).map(|p| p.1.clone())
+        pictures.iter().find(|p| p.0.trim_matches(['<', '>', '\0']) == id).and_then(|p| room.copy(&p.1))
     };
     let mut body = web.map(|w| web::blocks(&w, &picture)).unwrap_or_default();
     if body.is_empty() {

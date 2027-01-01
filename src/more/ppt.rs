@@ -2,7 +2,7 @@
 
 use super::cfb::Cfb;
 use super::*;
-use crate::doc::office;
+use crate::doc::{Room, office};
 use std::collections::HashMap;
 
 pub fn any(d: Vec<u8>) -> Result<Vec<Block>, String> {
@@ -98,13 +98,14 @@ fn read(d: &[u8], user: &[u8], pictures: &[u8]) -> Option<Vec<Block>> {
         }
     }
     let mut out = vec![];
+    let room = Room::default();
     for (i, (id, outline)) in slides.iter().enumerate() {
         if i > 0 {
             out.push(Block::Line);
         }
         out.push(heading(4, &format!("Slide {}", i + 1)));
         let page = known.as_ref().and_then(|k| one(d, *k.0.get(id)?, 1006));
-        let mut m = Maker { outline, blips: &blips, pictures, out: vec![], kind: 4 };
+        let mut m = Maker { outline, blips: &blips, pictures, room: &room, out: vec![], kind: 4 };
         match page {
             Some(p) => m.walk(p, 0),
             None => outline.iter().for_each(|w| m.words(w.0, &w.1)),
@@ -130,6 +131,7 @@ struct Maker<'a> {
     outline: &'a [Words],
     blips: &'a [usize],
     pictures: &'a [u8],
+    room: &'a Room,
     out: Vec<Block>,
     kind: u32,
 }
@@ -157,7 +159,9 @@ impl Maker<'_> {
                         .find(|f| le16(f, 0).unwrap_or(0) & 0x3fff == 0x104);
                     let picture = which.and_then(|f| {
                         let at = *self.blips.get((le32(f, 2)? as usize).checked_sub(1)?)?;
-                        pictures::first_inside(parts(self.pictures.get(at..)?).next()?.d)
+                        let p = pictures::first_inside(parts(self.pictures.get(at..)?).next()?.d)?;
+                        self.room.take(p.len() as u64)?;
+                        Some(p)
                     });
                     self.out.extend(picture.map(Block::Picture));
                 }

@@ -32,10 +32,17 @@ fn bad_name(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Does another file have this name already? The same name with other large letters is the same file, but not always:
+/// some folders keep them apart, and Windows does not take every letter for the same that Unicode does.
+fn is_taken(from: &Path, to: &Path) -> bool {
+    let lower = |p: &Path| p.to_string_lossy().to_lowercase();
+    let same =
+        || lower(from) == lower(to) && matches!((from.canonicalize(), to.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    to.symlink_metadata().is_ok() && !same()
+}
+
 fn give_name(from: &Path, to: &Path) -> Result<(), String> {
-    // The same name with other large letters is the same file.
-    let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
-    if !same && to.symlink_metadata().is_ok() {
+    if is_taken(from, to) {
         return Err("There is already a file with this name.".into());
     }
     let mut tried = std::fs::rename(from, to);
@@ -165,8 +172,7 @@ impl App {
             return self.question = None;
         }
         let to = from.with_file_name(&name);
-        let same = from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
-        let why = bad_name(&name).or((!same && to.exists()).then_some("There is already a file with this name."));
+        let why = bad_name(&name).or_else(|| is_taken(&from, &to).then_some("There is already a file with this name."));
         if let Some(why) = why {
             q.text = why.into();
             self.ui.focus = id("answer field");
@@ -208,9 +214,15 @@ impl App {
                     a.s.set_place(&from, 0.0);
                     a.s.set_place(&to, t);
                 }
-                let how = a.how;
-                a.open(to);
-                (a.spot, a.how) = (spot, how);
+                if a.how == crate::views::As::Itself {
+                    a.open(to);
+                } else {
+                    a.path = Some(to);
+                    a.look_at_folder_again();
+                    a.set_title();
+                    a.open_as(a.how);
+                }
+                a.spot = spot;
             });
         });
     }
@@ -350,6 +362,21 @@ mod tests {
         for n in ["a", "a b.jpg", ".gitignore", "é ü 漢字.png"] {
             assert!(bad_name(n).is_none(), "{n}");
         }
+    }
+
+    #[test]
+    fn letters_that_only_look_the_same() {
+        let d = std::env::temp_dir().join(format!("oddviewer-ohm-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        // The sign for ohm and the Greek letter: one small letter, but two files.
+        let (a, b) = (d.join("10k\u{2126}.txt"), d.join("10k\u{3a9}.txt"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        assert!(give_name(&a, &b).is_err());
+        assert_eq!(std::fs::read_to_string(&b).unwrap(), "b");
+        let large = d.join("10K\u{2126}.TXT");
+        assert!(give_name(&a, &large).is_ok());
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]

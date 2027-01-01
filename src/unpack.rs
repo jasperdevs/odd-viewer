@@ -62,6 +62,7 @@ pub struct Work {
     done: AtomicU64,
     all: AtomicU64,
     stop: AtomicBool,
+    over: AtomicBool,
     shown: AtomicU64,
 }
 
@@ -83,6 +84,15 @@ impl Work {
 
     pub fn stop(&self) {
         self.stop.store(true, Relaxed);
+    }
+
+    /// It has come to its end, in whatever way.
+    pub fn end(&self) {
+        self.over.store(true, Relaxed);
+    }
+
+    pub fn is_over(&self) -> bool {
+        self.over.load(Relaxed)
     }
 
     pub fn stopped(&self) -> bool {
@@ -983,10 +993,15 @@ impl Put<'_> {
     }
 
     /// `named`: the numbers are from somewhere else, so only the names count.
-    fn out_of_windows(&self, path: &Path, jobs: &[Job], raw: bool, named: bool) {
+    fn out_of_windows(&self, path: &Path, jobs: &[Job], raw: bool, named: Option<&[Entry]>) {
         let by_number: HashMap<usize, &Job> = jobs.iter().map(|j| (j.at, j)).collect();
         let by_name: HashMap<&str, &Job> = jobs.iter().map(|j| (j.name.as_str(), j)).collect();
         let mut left = jobs.iter().filter(|j| j.same.is_none()).count();
+        // A name can be there more than once. Then only the last one counts.
+        let mut times: HashMap<&str, usize> = HashMap::new();
+        for e in named.into_iter().flatten().filter(|e| !e.folder && by_name.contains_key(e.name.as_str())) {
+            *times.entry(&e.name).or_default() += 1;
+        }
         self.writers(|send| {
             let mut r = match Reader::open(path, raw) {
                 Ok(r) => r,
@@ -1002,8 +1017,14 @@ impl Put<'_> {
                     Some(Err(why)) => return self.fail(why),
                     None => return self.fail(DAMAGED.into()),
                 };
-                let j = if named { by_name.get(e.name.as_str()) } else { by_number.get(&at) };
+                let j = if named.is_some() { by_name.get(e.name.as_str()) } else { by_number.get(&at) };
                 if let Some(j) = j.filter(|j| j.same.is_none() && !e.folder) {
+                    if let Some(n) = times.get_mut(e.name.as_str()) {
+                        *n = n.wrapping_sub(1);
+                        if *n != 0 {
+                            continue;
+                        }
+                    }
                     self.pass(j, &mut r, send, &mut buf);
                     left -= 1;
                 }
@@ -1038,7 +1059,7 @@ impl Archive {
                     if foreign.iter().any(|j| j.locked) {
                         return Err(NO_KEY.into());
                     }
-                    put.out_of_windows(&self.path, &foreign, false, true);
+                    put.out_of_windows(&self.path, &foreign, false, Some(&self.all));
                 }
             }
             How::Seven(a) => {
@@ -1047,11 +1068,11 @@ impl Archive {
                         return Err(NO_KEY.into());
                     }
                     work.done.store(0, Relaxed);
-                    put.out_of_windows(&self.path, &jobs, false, true);
+                    put.out_of_windows(&self.path, &jobs, false, Some(&self.all));
                 }
             }
             How::Windows { raw } => {
-                put.out_of_windows(&self.path, &jobs, *raw, false);
+                put.out_of_windows(&self.path, &jobs, *raw, None);
                 links = jobs.iter().filter_map(|j| Some((j.to.clone(), j.same.clone()?))).collect();
                 if !links.is_empty() {
                     let of: HashMap<&str, &Path> = jobs.iter().map(|j| (j.name.as_str(), j.to.as_path())).collect();
@@ -1086,8 +1107,10 @@ impl Archive {
         let mut out = vec![];
         let mut jobs: HashMap<PathBuf, Job> = HashMap::new();
         for n in names {
-            let to = folder.join(safe(n));
-            if let Some(e) = known.get(n.as_str()).filter(|_| !to.is_file()) {
+            let e = known.get(n.as_str());
+            // Each in a folder of its own: "Read.txt" and "read.txt" would be one file here.
+            let to = e.map_or(folder.to_owned(), |e| folder.join(e.at.to_string())).join(safe(n));
+            if let Some(e) = e.filter(|_| !to.is_file()) {
                 jobs.insert(to.clone(), Job::new(e, to.clone()));
             }
             out.push(to);
@@ -1202,7 +1225,9 @@ pub fn extract(path: &Path, only: Option<&str>, work: &Work) -> Result<PathBuf, 
         return Err(DAMAGED.into());
     }
     let size = all.iter().fold(0u64, |n, e| n.saturating_add(e.size));
-    let beside = path.parent().ok_or("It has no folder.")?;
+    // What lies in our own place is gone when the window closes.
+    let real = crate::archive::outermost(path);
+    let beside = real.parent().ok_or("It has no folder.")?;
     if room(beside).is_some_and(|r| size > r) {
         return Err("There is not enough room on the drive.".into());
     }

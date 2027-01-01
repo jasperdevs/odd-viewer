@@ -219,6 +219,19 @@ pub fn part(z: &Zip, name: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A picture, as long as there is room. Its size is asked first, so that nothing large is unpacked in vain.
+pub fn picture(z: &Zip, name: &str, room: &Room) -> Option<Vec<u8>> {
+    let mut z = z.borrow_mut();
+    let f = z.by_name(name).ok()?;
+    if f.size() > room.left() {
+        return None;
+    }
+    let mut out = vec![];
+    f.take(MOST.min(room.left())).read_to_end(&mut out).ok()?;
+    room.take(out.len() as u64)?;
+    Some(out)
+}
+
 pub fn text(z: &Zip, name: &str) -> Option<String> {
     let (t, _) = crate::views::text::read_text(part(z, name)?);
     Some(String::from_utf8_lossy(&t).into_owned())
@@ -235,6 +248,7 @@ pub fn epub(data: &[u8]) -> Option<Vec<Block>> {
     let mut order = vec![];
     book.all("itemref", &mut order);
     let mut out = vec![];
+    let room = Room::default();
     for r in order {
         let Some(href) = items.iter().find(|i| i.attr("id") == r.attr("idref")).and_then(|i| i.attr("href")) else {
             continue;
@@ -242,7 +256,7 @@ pub fn epub(data: &[u8]) -> Option<Vec<Block>> {
         let name = tidy(&format!("{base}/{}", unpercent(href)));
         let folder = name.rsplit_once('/').map_or("", |b| b.0).to_string();
         let Some(page) = text(&z, &name) else { continue };
-        let picture = |src: &str| part(&z, &tidy(&format!("{folder}/{}", unpercent(src))));
+        let picture = |src: &str| picture(&z, &tidy(&format!("{folder}/{}", unpercent(src))), &room);
         if !out.is_empty() {
             out.push(Block::Line);
         }
