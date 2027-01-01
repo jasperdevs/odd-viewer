@@ -6,6 +6,7 @@ use crate::highlight::{self, Class, Language};
 use crate::settings::Settings;
 use crate::ui::*;
 use crate::view::*;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,29 +26,68 @@ pub struct Lines {
     longest: usize,
 }
 
+/// Large texts are cut into pieces of this size, and several threads take one each.
+const SHARE: usize = 1 << 20;
+
+/// What the lines of one piece of a text are.
+#[derive(Default)]
+struct Part {
+    starts: Vec<u32>,
+    pieces: Vec<u32>,
+    longest: usize,
+}
+
+/// Where each line starts that begins in this piece. The piece itself begins with a line, and ends after one or with the text.
+fn lines_of(t: &[u8], piece: std::ops::Range<usize>) -> Part {
+    let mut l = Part::default();
+    l.starts.reserve_exact(memchr::memchr_iter(b'\n', &t[piece.clone()]).count() + 1);
+    let mut from = piece.start;
+    l.starts.push(from as u32);
+    let last = piece.end == t.len();
+    let ends = memchr::memchr_iter(b'\n', &t[piece.clone()]).map(|e| piece.start + e).map(|e| (e, e + 1));
+    for (end, next) in ends.chain(last.then_some((t.len(), usize::MAX))) {
+        l.longest = l.longest.max((end - from).min(PIECE));
+        while end - from > PIECE {
+            from += PIECE;
+            while from < t.len() && t[from] & 0xc0 == 0x80 {
+                from += 1;
+            }
+            l.pieces.push(l.starts.len() as u32);
+            l.starts.push(from as u32);
+        }
+        if next == usize::MAX || (next == piece.end && !last) {
+            break;
+        }
+        l.starts.push(next as u32);
+        from = next;
+    }
+    l
+}
+
 impl Lines {
     pub fn new(text: Vec<u8>, encoding: &'static str) -> Lines {
-        let mut l = Lines { text: Arc::new(text), starts: vec![0], pieces: vec![], encoding, longest: 0 };
-        let t = &l.text;
-        let mut from = 0;
-        let ends = memchr::memchr_iter(b'\n', t).map(|e| (e, e + 1)).chain([(t.len(), usize::MAX)]);
-        for (end, next) in ends {
-            l.longest = l.longest.max((end - from).min(PIECE));
-            while end - from > PIECE {
-                from += PIECE;
-                while from < t.len() && t[from] & 0xc0 == 0x80 {
-                    from += 1;
-                }
-                l.pieces.push(l.starts.len() as u32);
-                l.starts.push(from as u32);
-            }
-            if next == usize::MAX {
-                break;
-            }
-            l.starts.push(next as u32);
-            from = next;
+        let t = &text[..];
+        let mut cuts = vec![0];
+        while let Some(end) = cuts.last().map(|c| c + SHARE).filter(|c| *c < t.len())
+            && let Some(n) = memchr::memchr(b'\n', &t[end..]).filter(|n| end + n + 1 < t.len())
+        {
+            cuts.push(end + n + 1);
         }
-        l
+        let share = |i: usize| lines_of(t, cuts[i]..cuts.get(i + 1).copied().unwrap_or(t.len()));
+        let (starts, pieces, longest);
+        if cuts.len() == 1 {
+            Part { starts, pieces, longest } = share(0);
+        } else {
+            let all: Vec<Part> = (0..cuts.len()).into_par_iter().map(share).collect();
+            let (mut s, mut p) = (Vec::with_capacity(all.iter().map(|a| a.starts.len()).sum()), vec![]);
+            for a in &all {
+                p.extend(a.pieces.iter().map(|i| i + s.len() as u32));
+                s.extend_from_slice(&a.starts);
+            }
+            (starts, pieces) = (s, p);
+            longest = all.iter().map(|a| a.longest).max().unwrap_or(0);
+        }
+        Lines { text: Arc::new(text), starts, pieces, encoding, longest }
     }
 
     pub fn len(&self) -> usize {
@@ -67,7 +107,12 @@ impl Lines {
         let from = self.starts[first] as usize;
         let to = self.starts.get(last).map(|s| *s as usize);
         let by = new.len() as i64 - r.len() as i64;
-        Arc::make_mut(&mut self.text).splice(r, new.iter().copied());
+        let text = Arc::make_mut(&mut self.text);
+        if text.capacity() - text.len() < new.len() {
+            // By itself it would take twice the memory for one more letter in a large file.
+            text.reserve_exact(new.len() + (text.len() / 16).max(4096));
+        }
+        text.splice(r, new.iter().copied());
         let end = to.map_or(self.text.len(), |t| (t as i64 + by) as usize);
         let mut part = Lines::new(self.text[from..end].to_vec(), "");
         if to.is_some() {
@@ -110,25 +155,160 @@ impl Lines {
     }
 }
 
+/// The whole file. Copying a large one out of the memory of Windows takes longest, so several threads do it.
+pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek};
+    use std::os::windows::fs::FileExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle};
+    use windows::Win32::Foundation::{GENERIC_READ, HANDLE};
+    use windows::Win32::Storage::FileSystem::*;
+    const FIRST: usize = 8 << 20;
+    let mut file = std::fs::File::open(path)?;
+    let size = usize::try_from(file.metadata()?.len()).unwrap_or(0);
+    let mut data = Vec::new();
+    if size < FIRST * 2 {
+        file.read_to_end(&mut data)?;
+        return Ok(data);
+    }
+    let fill = |f: &std::fs::File, to: &mut [u8], at: usize| -> std::io::Result<usize> {
+        let mut have = 0;
+        while have < to.len() {
+            match f.seek_read(&mut to[have..], (at + have) as u64) {
+                Ok(0) => break,
+                Ok(n) => have += n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(have)
+    };
+    // With room for what may be written into it, or the first letter would copy everything.
+    data.try_reserve_exact(size + (1 << 20))?;
+    data.resize(FIRST, 0);
+    let from = std::time::Instant::now();
+    let mut have = fill(&file, &mut data, 0)?;
+    // A slow drive reads best from the beginning to the end.
+    let quick = from.elapsed().as_millis() < 8;
+    if have == FIRST && quick {
+        data.resize(size, 0);
+        let parts: std::io::Result<Vec<(usize, usize)>> = data[FIRST..]
+            .par_chunks_mut(FIRST / 2)
+            .enumerate()
+            .map(|(i, to)| {
+                // One handle reads one thing at a time. This is another one for the same file, whatever its name leads to now.
+                let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+                let own = unsafe {
+                    ReOpenFile(HANDLE(file.as_raw_handle()), GENERIC_READ.0, share, FILE_FLAGS_AND_ATTRIBUTES(0))
+                        .map(|h| std::fs::File::from_raw_handle(h.0))
+                };
+                let n = fill(own.as_ref().unwrap_or(&file), to, FIRST + i * (FIRST / 2))?;
+                Ok((n, to.len()))
+            })
+            .collect();
+        for (n, all) in parts? {
+            have += n;
+            // It became shorter in the meantime.
+            if n < all {
+                break;
+            }
+        }
+    }
+    data.truncate(have);
+    // The rest, and what was written to its end in the meantime.
+    file.seek(std::io::SeekFrom::Start(have as u64))?;
+    file.read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn is_utf8(d: &[u8]) -> bool {
+    if d.len() < SHARE * 2 {
+        return std::str::from_utf8(d).is_ok();
+    }
+    // Never cut in the middle of a letter. If all pieces are right, so is the whole.
+    let cut = |i: usize| {
+        let at = (i * SHARE).min(d.len());
+        at + d[at..].iter().take(3).take_while(|b| **b & 0xc0 == 0x80).count()
+    };
+    (0..d.len().div_ceil(SHARE)).into_par_iter().all(|i| std::str::from_utf8(&d[cut(i)..cut(i + 1)]).is_ok())
+}
+
+/// Letters of two bytes. Each is counted first: asking for the most they could need takes three times the memory.
+fn from_wide(d: &[u8], e: &'static encoding_rs::Encoding) -> Vec<u8> {
+    let unit = |b: &[u8]| {
+        if e == encoding_rs::UTF_16LE { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) }
+    };
+    let mut cuts = vec![0];
+    while let Some(mut at) = cuts.last().map(|c| c + SHARE / 4) {
+        // Some letters are made of two halves, which stay together.
+        while at < d.len() && unit(&d[at - 2..]) & 0xfc00 == 0xd800 {
+            at += 2;
+        }
+        if at >= d.len() {
+            break;
+        }
+        cuts.push(at);
+    }
+    let parts: Vec<&[u8]> = (0..cuts.len()).map(|i| &d[cuts[i]..cuts.get(i + 1).copied().unwrap_or(d.len())]).collect();
+    let need = |p: &&[u8]| {
+        let (two, _) = p.as_chunks::<2>();
+        two.iter().map(|b| unit(b)).map(|u| 1 + (u >= 0x80) as usize + (u >= 0x800) as usize).sum::<usize>() + 3
+    };
+    let mut out = Vec::with_capacity(parts.par_iter().map(need).sum());
+    for some in parts.chunks(32) {
+        let all: Vec<_> = some.par_iter().map(|p| e.decode_without_bom_handling(p).0).collect();
+        all.iter().for_each(|s| out.extend_from_slice(s.as_bytes()));
+    }
+    out
+}
+
+/// The same for all other ways, a piece at a time.
+fn from_old(d: &[u8], e: &'static encoding_rs::Encoding) -> Vec<u8> {
+    let mut reader = e.new_decoder_without_bom_handling();
+    let mut out = Vec::with_capacity(d.len() + d.len() / 8);
+    let mut some = vec![0; SHARE];
+    let mut from = 0;
+    loop {
+        let (end, read, n, _) = reader.decode_to_utf8(&d[from..], &mut some, true);
+        out.extend_from_slice(&some[..n]);
+        from += read;
+        if end == encoding_rs::CoderResult::InputEmpty {
+            return out;
+        }
+    }
+}
+
 /// Every way a text can be written down becomes the same one.
 pub fn read_text(data: Vec<u8>) -> (Vec<u8>, &'static str) {
+    let (text, encoding, _) = read_well(data);
+    (text, encoding)
+}
+
+/// The same as words.
+pub fn read_words(data: Vec<u8>) -> String {
+    String::from_utf8(read_text(data).0).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
+/// Also says whether writing it down again surely gives the same bytes.
+fn read_well(mut data: Vec<u8>) -> (Vec<u8>, &'static str, bool) {
     if let Some((e, skip)) = encoding_rs::Encoding::for_bom(&data) {
         if e == encoding_rs::UTF_8 {
-            return (data[skip..].to_vec(), "UTF-8");
+            data.drain(..skip);
+            let good = is_utf8(&data);
+            return (data, "UTF-8", good);
         }
-        return (e.decode_without_bom_handling(&data[skip..]).0.into_owned().into_bytes(), e.name());
+        return (from_wide(&data[skip..], e), e.name(), false);
     }
     // Two bytes for each letter, but nobody said so.
     let some = &data[..data.len().min(4000)];
     let zeros = |odd: usize| some.iter().skip(odd).step_by(2).filter(|b| **b == 0).count() * 4 > some.len();
     if zeros(1) {
-        return (encoding_rs::UTF_16LE.decode_without_bom_handling(&data).0.into_owned().into_bytes(), "UTF-16LE");
+        return (from_wide(&data, encoding_rs::UTF_16LE), "UTF-16LE", false);
     }
     if zeros(0) {
-        return (encoding_rs::UTF_16BE.decode_without_bom_handling(&data).0.into_owned().into_bytes(), "UTF-16BE");
+        return (from_wide(&data, encoding_rs::UTF_16BE), "UTF-16BE", false);
     }
-    if std::str::from_utf8(&data).is_ok() {
-        return (data, "UTF-8");
+    if is_utf8(&data) {
+        return (data, "UTF-8", true);
     }
     // What the older programs of this PC write.
     let own = unsafe { windows::Win32::Globalization::GetACP() };
@@ -154,12 +334,16 @@ pub fn read_text(data: Vec<u8>) -> (Vec<u8>, &'static str) {
         _ => encoding_rs::WINDOWS_1252,
     };
     // Valid but for a few letters: then it is damaged, and not another way of writing.
-    let bad = String::from_utf8_lossy(&data);
-    let broken = bad.matches('\u{fffd}').count();
-    if broken * 200 < bad.chars().filter(|c| !c.is_ascii()).count() {
-        return (bad.into_owned().into_bytes(), "UTF-8");
+    let (mut broken, mut strange) = (0, 0);
+    for part in data.utf8_chunks() {
+        let bad = !part.invalid().is_empty() as usize;
+        broken += bad + part.valid().matches('\u{fffd}').count();
+        strange += bad + part.valid().chars().filter(|c| !c.is_ascii()).count();
     }
-    (e.decode_without_bom_handling(&data).0.into_owned().into_bytes(), e.name())
+    if broken * 200 < strange {
+        return (String::from_utf8_lossy(&data).into_owned().into_bytes(), "UTF-8", false);
+    }
+    (from_old(&data, e), e.name(), false)
 }
 
 struct Set {
@@ -214,7 +398,7 @@ pub struct TextView {
 impl TextView {
     pub fn new(data: Vec<u8>, name: &str) -> TextView {
         let bom = encoding_rs::Encoding::for_bom(&data).is_some();
-        let (text, encoding) = read_text(data);
+        let (text, encoding, sure) = read_well(data);
         let lines = Lines::new(text, encoding);
         TextView {
             language: highlight::language(name).or_else(|| guess(&lines.text)),
@@ -244,7 +428,7 @@ impl TextView {
             path: None,
             bom,
             editing: false,
-            checked: false,
+            checked: sure,
             history: History::new(),
             goal: None,
             follow: false,
@@ -632,11 +816,30 @@ impl TextView {
         if self.lines.text.len() > 40_000_000 {
             return 0;
         }
+        let (t, end) = (&self.lines.text[..], self.lines.starts[line] as usize);
+        // Where the next place is at which something can begin that goes over several lines. Between them nothing has to be read.
+        let mut next: Vec<(memchr::memmem::Finder, usize)> =
+            l.openers().iter().map(|o| (memchr::memmem::Finder::new(*o), 0)).collect();
         let mut out = vec![];
         while self.states.len() <= line {
             let i = self.states.len() - 1;
+            let (from, state) = (self.lines.starts[i] as usize, self.states[i]);
+            let look = |f: &memchr::memmem::Finder| f.find(&t[from..end]).map_or(usize::MAX, |p| from + p);
+            let place = if state == highlight::NORMAL {
+                for (f, at) in next.iter_mut().filter(|n| n.1 < from || n.1 == 0) {
+                    *at = look(f);
+                }
+                next.iter().map(|n| n.1).min().unwrap_or(usize::MAX)
+            } else {
+                l.end_of(state).map_or(from, |e| look(&memchr::memmem::Finder::new(e)))
+            };
+            let change = if place == usize::MAX { line } else { self.lines.line_of(place) };
+            if change > i {
+                self.states.resize(change + 1, state);
+                continue;
+            }
             out.clear();
-            let s = l.read(&self.lines.text[self.lines.range(i)], self.states[i], &mut out);
+            let s = l.state_after(&t[self.lines.range(i)], state, &mut out);
             self.states.push(s);
         }
         self.states[line]
@@ -847,22 +1050,73 @@ pub fn other_size(s: &Settings, larger: bool) -> String {
 /// Everywhere the words are, large and small letters alike.
 pub fn find_all(text: &[u8], what: &str, most: usize) -> Vec<usize> {
     let w = what.as_bytes();
-    let mut out = vec![];
-    let Some(first) = w.first() else { return out };
-    if !what.is_ascii() {
-        out.extend(memchr::memmem::find_iter(text, w).take(most));
-        return out;
+    if w.is_empty() || w.len() > text.len() || most == 0 {
+        return vec![];
     }
-    let (a, b) = (first.to_ascii_lowercase(), first.to_ascii_uppercase());
-    let mut next = 0;
-    for i in memchr::memchr2_iter(a, b, text) {
-        if i >= next && text.len() - i >= w.len() && text[i..i + w.len()].eq_ignore_ascii_case(w) {
-            out.push(i);
-            next = i + w.len();
+    // The letter that is seldom in this text is looked for, and around it all the others.
+    let mut key = 0;
+    if text.len() > 1 << 16 && what.is_ascii() {
+        let mut many = [0u32; 256];
+        for i in 0..16 {
+            text[text.len() / 16 * i..][..1024].iter().for_each(|b| many[*b as usize] += 1);
+        }
+        let both = |b: u8| match (b.to_ascii_lowercase(), b.to_ascii_uppercase()) {
+            (a, b) if a == b => many[a as usize],
+            (a, b) => many[a as usize] + many[b as usize],
+        };
+        key = (0..w.len()).min_by_key(|i| both(w[*i])).unwrap_or(0);
+    }
+    let last = text.len() - w.len() + 1;
+    if last <= SHARE * 2 {
+        return find_in(text, what, key, 0..last, most);
+    }
+    let mut out: Vec<usize> = vec![];
+    let shares: Vec<_> = (0..last).step_by(SHARE).map(|a| a..(a + SHARE).min(last)).collect();
+    // What is everywhere is found often enough right at the beginning, so it starts with a few.
+    let (mut rest, mut many) = (&shares[..], 2);
+    while !rest.is_empty() {
+        let some;
+        (some, rest) = rest.split_at(many.min(rest.len()));
+        many = (many * 4).min(64);
+        let all: Vec<_> = some.par_iter().map(|r| find_in(text, what, key, r.clone(), most)).collect();
+        for (r, mut found) in some.iter().zip(all) {
+            // One that began in the piece before may reach into this one.
+            let free = out.last().map_or(0, |l| l + w.len());
+            if found.first().is_some_and(|f| *f < free) {
+                found = find_in(text, what, key, free.min(r.end)..r.end, most);
+            }
+            out.extend(found);
             if out.len() >= most {
-                break;
+                out.truncate(most);
+                return out;
             }
         }
+    }
+    out
+}
+
+/// Those that begin in this piece. `key` says which of the letters is looked for.
+fn find_in(text: &[u8], what: &str, key: usize, r: std::ops::Range<usize>, most: usize) -> Vec<usize> {
+    let w = what.as_bytes();
+    if !what.is_ascii() {
+        let part = &text[r.start..(r.end + w.len() - 1).min(text.len())];
+        return memchr::memmem::find_iter(part, w).take(most).map(|i| r.start + i).collect();
+    }
+    let (mut out, mut next) = (vec![], 0);
+    let mut look = |at: usize| {
+        let i = r.start + at;
+        if i >= next && text[i..i + w.len()].eq_ignore_ascii_case(w) {
+            out.push(i);
+            next = i + w.len();
+        }
+        out.len() < most
+    };
+    let (a, b) = (w[key].to_ascii_lowercase(), w[key].to_ascii_uppercase());
+    let part = &text[r.start + key..r.end + key];
+    if a == b {
+        memchr::memchr_iter(a, part).all(&mut look);
+    } else {
+        memchr::memchr2_iter(a, b, part).all(&mut look);
     }
     out
 }
@@ -1440,5 +1694,138 @@ mod tests {
         assert_eq!(find_all(b"Aa aA b", "aa", 10), [0, 3]);
         assert_eq!(find_all(b"aaa", "", 10), Vec::<usize>::new());
         assert_eq!(find_all(b"a", "ab", 10), Vec::<usize>::new());
+    }
+
+    fn some(n: usize, parts: &[&[u8]]) -> Vec<u8> {
+        let (mut seed, mut out) = (11usize, vec![]);
+        while out.len() < n {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            out.extend_from_slice(parts[(seed >> 33) % parts.len()]);
+        }
+        out
+    }
+
+    #[test]
+    fn several_threads_find_the_same_lines() {
+        let long = [b'x'; 9000];
+        let wide = "é".repeat(3000).into_bytes();
+        for (parts, tail) in [
+            (vec![&b"word "[..], b"\n", b"\r\n", b"another"], &b""[..]),
+            (vec![b"a\n", &long, &wide], b"\n"),
+            (vec![&long, &wide], b"z"),
+            (vec![b"\n"], b""),
+        ] {
+            let t = [&some(SHARE * 3 + 77, &parts), tail].concat();
+            let (l, one) = (Lines::new(t.clone(), ""), lines_of(&t, 0..t.len()));
+            assert!(l.starts == one.starts && l.pieces == one.pieces && l.longest == one.longest);
+        }
+        // The last piece would be empty.
+        let t = [vec![b'a'; SHARE + 5], b"\n".to_vec()].concat();
+        assert_eq!(Lines::new(t.clone(), "").starts, lines_of(&t, 0..t.len()).starts);
+    }
+
+    #[test]
+    fn several_threads_find_the_same_words() {
+        fn slow(text: &[u8], what: &str, most: usize) -> Vec<usize> {
+            let w = what.as_bytes();
+            if !what.is_ascii() {
+                return memchr::memmem::find_iter(text, w).take(most).collect();
+            }
+            let (mut out, mut i) = (vec![], 0);
+            while i + w.len() <= text.len() && out.len() < most {
+                if text[i..i + w.len()].eq_ignore_ascii_case(w) {
+                    out.push(i);
+                    i += w.len();
+                } else {
+                    i += 1;
+                }
+            }
+            out
+        }
+        let t = some(SHARE * 3 + 99, &[b"ab", b"AB", b"aa", b"Zero 10:59", b"\n", "éé".as_bytes(), b"a"]);
+        for what in ["a", "ab", "aaa", "aAaAaAa", "0 10:59", "zero", "éé", "ééé", "b\na", "nothing", "9"] {
+            for most in [1, 1000, usize::MAX] {
+                assert!(find_all(&t, what, most) == slow(&t, what, most), "{what} {most}");
+            }
+        }
+        let same = vec![b'a'; SHARE * 3 + 5];
+        assert!(find_all(&same, "aaaaaaa", usize::MAX) == slow(&same, "aaaaaaa", usize::MAX));
+    }
+
+    #[test]
+    fn large_files_are_read_as_before() {
+        fn before(data: &[u8], e: &'static encoding_rs::Encoding) -> Vec<u8> {
+            e.decode_without_bom_handling(data).0.into_owned().into_bytes()
+        }
+        let words = some(SHARE * 2, &["plain ".as_bytes(), "é".as_bytes(), "日本".as_bytes(), "👍🏽".as_bytes(), b"\n"]);
+        let units: Vec<u16> = String::from_utf8_lossy(&words).encode_utf16().collect();
+        for (e, little) in [(encoding_rs::UTF_16LE, true), (encoding_rs::UTF_16BE, false)] {
+            let mut d: Vec<u8> =
+                units.iter().flat_map(|u| if little { u.to_le_bytes() } else { u.to_be_bytes() }).collect();
+            assert!(from_wide(&d, e) == words);
+            // Halves without the other half, everywhere, and half a letter at the end.
+            for i in (1..d.len()).step_by(7001) {
+                d[i] = 0xd8 | i as u8 & 7;
+            }
+            d.push(0xd8);
+            assert!(from_wide(&d, e) == before(&d, e));
+            let halves = vec![0xd8; SHARE + 1];
+            assert!(from_wide(&halves, e) == before(&halves, e));
+        }
+        let odd = some(SHARE * 2, &[b"abc", b"\xe9", b"\x81", b"\xff", b"\x8f\xa1"]);
+        for e in [encoding_rs::WINDOWS_1252, encoding_rs::SHIFT_JIS, encoding_rs::GBK, encoding_rs::EUC_KR] {
+            assert!(from_old(&odd, e) == before(&odd, e));
+        }
+        assert!(is_utf8(&words));
+        for at in [SHARE - 1, SHARE, SHARE + 1, words.len() - 1] {
+            let mut bad = words.clone();
+            bad[at] = 0xff;
+            assert!(!is_utf8(&bad));
+            bad[at] = 0x80;
+            assert_eq!(is_utf8(&bad), std::str::from_utf8(&bad).is_ok());
+        }
+    }
+
+    #[test]
+    fn a_large_file_in_one_piece() {
+        let f = std::env::temp_dir().join(format!("oddviewer-large-{}.txt", std::process::id()));
+        for n in [0, 5, (8 << 20) + 1, 16 << 20, (25 << 20) + 4321] {
+            let d = some(n, &[b"one", b"two\n", b"three 3"]);
+            std::fs::write(&f, &d).unwrap();
+            assert!(read_file(&f).unwrap() == d);
+        }
+        std::fs::remove_file(&f).unwrap();
+        assert!(read_file(&f).is_err());
+    }
+
+    #[test]
+    fn jumping_to_a_line_gives_its_colors() {
+        let all: [&[u8]; 24] = [
+            b"/*", b"*/", b"\"\"\"", b"'''", b"`", b"\"", b"'", b"\\", b"//", b"#", b"--[[", b"]]", b"<!--", b"-->",
+            b"<a b", b">", b"--", b"word ", b" ", b"\n", b"\r\n", b"\n", b"{-", b"-}",
+        ];
+        for name in ["a.rs", "a.py", "a.js", "a.java", "a.lua", "a.html", "a.json", "a.ini", "a.hs", "a.log", "a.diff"]
+        {
+            let mut t = some(60_000, &all);
+            t.extend([b'y'; PIECE - 1]);
+            t.extend(b"/*`<!--");
+            t.extend([b'y'; PIECE]);
+            t.extend(some(5000, &all[17..]));
+            let mut v = TextView::new(t, name);
+            let l = highlight::language(name).unwrap();
+            let mut states = vec![0];
+            for i in 0..v.lines.len() {
+                states.push(l.read(&v.lines.text[v.lines.range(i)], states[i], &mut vec![]));
+            }
+            states.pop();
+            // A few at a time, and all at once.
+            for i in (0..v.lines.len()).step_by(97).chain([v.lines.len() - 1]) {
+                assert_eq!(v.state(i), states[i], "{name} {i}");
+            }
+            assert!(v.states == states, "{name}");
+            v.states.truncate(1);
+            v.state(states.len() - 1);
+            assert!(v.states == states, "{name}");
+        }
     }
 }

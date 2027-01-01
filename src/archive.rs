@@ -285,4 +285,39 @@ mod tests {
             }
         }
     }
+
+    /// From 16 MB on, one thread unpacks and another one writes.
+    #[test]
+    fn a_large_file_comes_out_whole() {
+        let dir = std::env::temp_dir().join(format!("oddviewer-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seed = 1u64;
+        let data: Vec<u8> = (0..(40 << 20) + 77)
+            .map(|i| {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if i % 5 == 0 { (seed >> 60) as u8 } else { b'a' }
+            })
+            .collect();
+        let zip_file = dir.join("long.zip");
+        let mut z = zip::ZipWriter::new(File::create(&zip_file).unwrap());
+        z.start_file("long.bin", zip::write::SimpleFileOptions::default()).unwrap();
+        z.write_all(&data).unwrap();
+        z.finish().unwrap();
+        let take = |to: &str| {
+            let to = dir.join(to);
+            std::fs::create_dir_all(&to).unwrap();
+            let (files, how) = crate::unpack::Archive::open(&zip_file).unwrap().take(&["long.bin".to_string()], &to);
+            (files, how, to)
+        };
+        let (files, how, _) = take("good");
+        assert!(how.is_ok() && std::fs::read(&files[0]).unwrap() == data);
+        // With an error in the middle there is a message, and nothing that looks finished.
+        let mut bad = std::fs::read(&zip_file).unwrap();
+        let middle = bad.len() / 2;
+        bad[middle..middle + 9].fill(0x55);
+        std::fs::write(&zip_file, bad).unwrap();
+        let (_, how, to) = take("bad");
+        assert!(how.is_err() && !to.join("long.bin").exists() && !to.join("0/long.bin").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

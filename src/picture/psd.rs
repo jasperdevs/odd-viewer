@@ -1,6 +1,7 @@
 //! Photoshop keeps the finished picture at the end of its files. That is all a viewer needs.
 
 use super::{Picture, Pixels};
+use rayon::prelude::*;
 
 struct Bytes<'a>(&'a [u8]);
 
@@ -26,8 +27,7 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     if w == 0 || h == 0 || channels == 0 || channels > 56 || !matches!(depth, 8 | 16 | 32) {
         return None;
     }
-    // The planes and the finished picture.
-    super::decode::room(w, h, 4 + channels.min(5) + depth / 8)?;
+    super::decode::room(w, h, 4 + depth / 8)?;
     let n = b.number(4)?;
     let palette = b.take(n)?;
     let n = b.number(4)?;
@@ -38,7 +38,6 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     let bytes = depth / 8;
     let line = w * bytes;
     let used = channels.min(5);
-    let mut planes = vec![vec![0u8; w * h]; used];
     let lengths: Option<Vec<usize>> = if packed == 1 {
         Some((0..h * channels).map(|_| b.number(if big { 4 } else { 2 })).collect::<Option<_>>()?)
     } else if packed == 0 {
@@ -46,25 +45,10 @@ pub fn read(data: &[u8]) -> Option<Picture> {
     } else {
         return None;
     };
-    let mut row = vec![0u8; line];
-    for c in 0..used {
-        for y in 0..h {
-            let from = b.take(lengths.as_ref().map_or(line, |l| l[c * h + y]))?;
-            if packed == 1 {
-                unpack(from, &mut row)
-            } else {
-                row.copy_from_slice(from)
-            }
-            let to = &mut planes[c][y * w..][..w];
-            match bytes {
-                1 => to.copy_from_slice(&row),
-                2 => to.iter_mut().zip(row.chunks_exact(2)).for_each(|(o, p)| *o = p[0]),
-                _ => to.iter_mut().zip(row.chunks_exact(4)).for_each(|(o, p)| {
-                    let v = f32::from_be_bytes(p.try_into().unwrap()).clamp(0.0, 1.0);
-                    *o = (v.powf(1.0 / 2.2) * 255.0) as u8;
-                }),
-            }
-        }
+    // Where each line of each color is, so that all cores can read at once.
+    let mut lines = Vec::with_capacity(used * h);
+    for i in 0..used * h {
+        lines.push(b.take(lengths.as_ref().map_or(line, |l| l[i]))?);
     }
     let mut out = vec![255u8; w * h * 4];
     let color = match mode {
@@ -72,24 +56,68 @@ pub fn read(data: &[u8]) -> Option<Picture> {
         _ => 1,
     };
     let has_alpha = (mode == 3 && used > 3) || (mode == 1 && used > 1);
-    for (i, o) in out.chunks_exact_mut(4).enumerate() {
-        let v = planes[0][i];
-        let rgb = match mode {
-            2 if palette.len() >= 768 => [palette[v as usize], palette[v as usize + 256], palette[v as usize + 512]],
-            4 if used >= 4 => {
-                let k = planes[3][i] as u32;
-                [0, 1, 2].map(|c| (planes[c][i] as u32 * k / 255) as u8)
+    let room = || (vec![vec![0u8; line]; used], vec![vec![0u8; w]; used]);
+    let one = |(rows, planes): &mut (Vec<Vec<u8>>, Vec<Vec<u8>>), (y, out): (usize, &mut [u8])| {
+        for (c, (row, to)) in rows.iter_mut().zip(planes.iter_mut()).enumerate() {
+            let from = lines[c * h + y];
+            if packed == 1 {
+                unpack(from, row);
+            } else {
+                row.copy_from_slice(from)
             }
-            9 if used >= 3 => lab(v, planes[1][i], planes[2][i]),
-            _ if color == 3 => [v, planes[1][i], planes[2][i]],
-            _ => [v; 3],
-        };
-        let a = if has_alpha { planes[color][i] } else { 255 };
-        // The finished picture is stored in front of white.
-        let on = |c: u8| if a == 255 { c } else { (c as i32 - (255 - a as i32)).clamp(0, a as i32) as u8 };
-        o.copy_from_slice(&[on(rgb[2]), on(rgb[1]), on(rgb[0]), a]);
+            match bytes {
+                1 => to.copy_from_slice(row),
+                2 => to.iter_mut().zip(row.chunks_exact(2)).for_each(|(o, p)| *o = p[0]),
+                _ => to.iter_mut().zip(row.chunks_exact(4)).for_each(|(o, p)| {
+                    let v = f32::from_be_bytes(p.try_into().unwrap()).clamp(0.0, 1.0);
+                    *o = (v.powf(1.0 / 2.2) * 255.0) as u8;
+                }),
+            }
+        }
+        for (i, o) in out.chunks_exact_mut(4).enumerate() {
+            let v = planes[0][i];
+            let rgb = match mode {
+                2 if palette.len() >= 768 => {
+                    [palette[v as usize], palette[v as usize + 256], palette[v as usize + 512]]
+                }
+                4 if used >= 4 => {
+                    let k = planes[3][i] as u32;
+                    [0, 1, 2].map(|c| (planes[c][i] as u32 * k / 255) as u8)
+                }
+                9 if used >= 3 => lab(v, planes[1][i], planes[2][i]),
+                _ if color == 3 => [v, planes[1][i], planes[2][i]],
+                _ => [v; 3],
+            };
+            let a = if has_alpha { planes[color][i] } else { 255 };
+            // The finished picture is stored in front of white.
+            let on = |c: u8| if a == 255 { c } else { (c as i32 - (255 - a as i32)).clamp(0, a as i32) as u8 };
+            o.copy_from_slice(&[on(rgb[2]), on(rgb[1]), on(rgb[0]), a]);
+        }
+    };
+    // A damaged line that is too short goes on like the one above it, so then they have to come in their order.
+    if packed == 0 || lines.par_iter().all(|l| unpacked(l) >= line) {
+        out.par_chunks_exact_mut(w * 4).enumerate().for_each_init(room, one);
+    } else {
+        let mut room = room();
+        out.chunks_exact_mut(w * 4).enumerate().for_each(|l| one(&mut room, l));
     }
     Some(Picture::new(Pixels { w: w as u32, h: h as u32, data: out }, !has_alpha))
+}
+
+/// How long a line is when it is unpacked.
+fn unpacked(from: &[u8]) -> usize {
+    let (mut i, mut o) = (0, 0);
+    while i < from.len() {
+        let n = from[i] as i8 as i32;
+        i += 1;
+        if n >= 0 {
+            let n = (n as usize + 1).min(from.len() - i);
+            (i, o) = (i + n, o + n);
+        } else if n != -128 && i < from.len() {
+            (i, o) = (i + 1, o + (1 - n) as usize);
+        }
+    }
+    o
 }
 
 fn unpack(from: &[u8], to: &mut [u8]) {

@@ -6,6 +6,7 @@ use crate::settings::Settings;
 use crate::table::{Sheet, letters};
 use crate::ui::*;
 use crate::view::*;
+use rayon::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use windows::Win32::Foundation::HWND;
@@ -54,21 +55,16 @@ fn number(cell: &str) -> Option<f64> {
 
 /// So that a9 comes before a10: every number in it gets the same length.
 fn by_number(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut digits = String::new();
-    for c in s.chars().map(Some).chain([None]) {
-        match c {
-            Some(d) if d.is_ascii_digit() => digits.push(d),
-            _ => {
-                if !digits.is_empty() {
-                    out += &format!("{digits:0>12}");
-                    digits.clear();
-                }
-                out.extend(c);
-            }
-        }
+    let mut out = String::with_capacity(s.len() + 12);
+    let mut rest = s;
+    while let Some(a) = rest.find(|c: char| c.is_ascii_digit()) {
+        let n = rest[a..].bytes().take_while(|b| b.is_ascii_digit()).count();
+        out += &rest[..a];
+        out.extend(std::iter::repeat_n('0', 12usize.saturating_sub(n)));
+        out += &rest[a..a + n];
+        rest = &rest[a + n..];
     }
-    out
+    out + rest
 }
 
 /// The rows in the order of one column. Numbers come before words, and what is empty comes last either way.
@@ -80,7 +76,7 @@ fn order_of(s: &Sheet, first: usize, c: usize, down: bool) -> Vec<u32> {
         Empty,
     }
     let key = |i: usize| {
-        let cell = s.row(i).into_iter().nth(c).unwrap_or_default();
+        let cell = s.cell(i, c);
         let cell = cell.trim();
         match number(cell) {
             _ if cell.is_empty() => Key::Empty,
@@ -88,13 +84,18 @@ fn order_of(s: &Sheet, first: usize, c: usize, down: bool) -> Vec<u32> {
             _ => Key::Words(by_number(&cell.to_lowercase())),
         }
     };
-    let mut all: Vec<(Key, u32)> = (first..s.height()).map(|i| (key(i), i as u32)).collect();
+    let all = first..s.height();
+    let mut all: Vec<(Key, u32)> = if s.apart() {
+        all.into_par_iter().with_min_len(500).map(|i| (key(i), i as u32)).collect()
+    } else {
+        all.map(|i| (key(i), i as u32)).collect()
+    };
     // A sheet from Excel does not say that its first row has the names. It has them when only words are in it.
     let names = first == 0 && all.len() > 1 && {
         let words = s.row(0);
         words.iter().any(|w| !w.is_empty()) && words.iter().all(|w| w.trim().parse::<f64>().is_err())
     };
-    all[names as usize..].sort_by(|a, b| {
+    all[names as usize..].par_sort_by(|a, b| {
         let by = match (&a.0, &b.0) {
             (Key::Empty, Key::Empty) => Equal,
             (Key::Empty, _) => return Greater,
@@ -107,6 +108,44 @@ fn order_of(s: &Sheet, first: usize, c: usize, down: bool) -> Vec<u32> {
         if down { by.reverse() } else { by }
     });
     all.into_iter().map(|a| a.1).collect()
+}
+
+/// Every cell with these words, in the order the rows are seen in. Nothing when nobody needs it any more.
+/// After a hundred thousand it ends with the row it is in.
+fn look(
+    s: &Sheet,
+    what: &str,
+    real: Option<&(dyn Fn(usize) -> usize + Sync)>,
+    wanted: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<(usize, usize)>> {
+    const SHARE: usize = 1000;
+    const MOST: usize = 100_000;
+    let high = s.height();
+    let share = |n: usize| {
+        let rows = n * SHARE..((n + 1) * SHARE).min(high);
+        match real {
+            _ if !wanted() => vec![],
+            None => s.find(rows, what),
+            Some(real) => {
+                rows.flat_map(|i| s.find(real(i)..real(i) + 1, what).into_iter().map(move |f| (i, f.1))).collect()
+            }
+        }
+    };
+    let (all, mut found) = (high.div_ceil(SHARE), vec![]);
+    for from in (0..all).step_by(64) {
+        let some = from..(from + 64).min(all);
+        let parts: Vec<_> =
+            if s.apart() { some.into_par_iter().map(share).collect() } else { some.map(share).collect() };
+        if !wanted() {
+            return None;
+        }
+        found.extend(parts.into_iter().flatten());
+        if let Some((last, _)) = found.get(MOST).copied() {
+            found.truncate(found.partition_point(|f| f.0 <= last));
+            break;
+        }
+    }
+    Some(found)
 }
 
 impl GridView {
@@ -234,23 +273,12 @@ impl GridView {
         let (order, first) = (self.order.clone(), self.first());
         std::thread::spawn(move || {
             let s = &sheets[now].1;
-            let mut found = vec![];
-            for i in 0..s.height() {
-                if i % 1000 == 0 && search.load(Ordering::SeqCst) != turn {
-                    return;
-                }
-                let real = order.as_ref().filter(|_| i >= first).map_or(i, |o| o[i - first] as usize);
-                found.extend(
-                    s.row(real)
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| c.to_lowercase().contains(&what))
-                        .map(|(c, _)| (i, c)),
-                );
-                if found.len() > 100_000 {
-                    break;
-                }
-            }
+            let real = |i: usize| order.as_ref().filter(|_| i >= first).map_or(i, |o| o[i - first] as usize);
+            let Some(found) =
+                look(s, &what, order.is_some().then_some(&real), &|| search.load(Ordering::SeqCst) == turn)
+            else {
+                return;
+            };
             crate::app::post(move |a| {
                 if let Some(g) = a.view.as_mut().and_then(|v| v.as_any().downcast_mut::<GridView>())
                     && g.search.load(Ordering::SeqCst) == turn
@@ -635,11 +663,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn finds_as_if_every_row_was_read() {
+        let text: String = (0..150_000).map(|i| format!("{i},a{},b\n", i % 7)).collect();
+        let s = Sheet::from_text(text.into_bytes(), false);
+        let order: Vec<u32> = (0..s.height() as u32 - 1).rev().map(|i| i + 1).collect();
+        let real = |i: usize| if i >= 1 { order[i - 1] as usize } else { i };
+        for what in ["a", "77", "a3", "nothing"] {
+            for real in [None, Some(&real as &(dyn Fn(usize) -> usize + Sync))] {
+                let mut slow = vec![];
+                for i in 0..s.height() {
+                    let row = s.row(real.map_or(i, |r| r(i)));
+                    slow.extend(
+                        row.iter().enumerate().filter(|(_, c)| c.to_lowercase().contains(what)).map(|(c, _)| (i, c)),
+                    );
+                    if slow.len() > 100_000 {
+                        break;
+                    }
+                }
+                assert!(look(&s, what, real, &|| true).unwrap() == slow, "{what}");
+            }
+        }
+        assert!(look(&s, "a", None, &|| false).is_none());
+    }
+
+    #[test]
     fn sorts_numbers_as_numbers() {
         let s = Sheet::from_text(b"a,b\n10,x\n9,\n,b\n\"1,000\",a\nword,a10\nword,a9\n".to_vec(), false);
         assert_eq!(order_of(&s, 1, 0, false), [2, 1, 4, 5, 6, 3]);
         assert_eq!(order_of(&s, 1, 0, true), [5, 6, 4, 1, 2, 3]);
         assert_eq!(order_of(&s, 1, 1, false), [4, 6, 5, 3, 1, 2]);
+        let words = |s: &str| {
+            let (mut out, mut digits) = (String::new(), String::new());
+            for c in s.chars().map(Some).chain([None]) {
+                match c {
+                    Some(d) if d.is_ascii_digit() => digits.push(d),
+                    _ => {
+                        if !digits.is_empty() {
+                            out += &format!("{digits:0>12}");
+                            digits.clear();
+                        }
+                        out.extend(c);
+                    }
+                }
+            }
+            out
+        };
+        for s in ["", "a9", "10", "é1é22", "1234567890123x0", "a 1.5"] {
+            assert_eq!(by_number(s), words(s));
+        }
         // The names stay at the top.
         assert_eq!(order_of(&s, 0, 0, true)[0], 0);
     }

@@ -407,6 +407,11 @@ impl View for ListView {
         let want = (first..first + seen * 2).chain(first.saturating_sub(seen)..first);
         let want = want.filter_map(|i| self.lines.get(i)).filter(|l| l.small).map(|l| PathBuf::from(&l.full));
         self.small.want(want, SIDE * st.scale);
+        if self.small.len() > seen * 6 + 200 {
+            let near = first.saturating_sub(seen * 2)..(first + seen * 3).min(self.lines.len());
+            let near: Vec<PathBuf> = self.lines[near].iter().map(|l| PathBuf::from(&l.full)).collect();
+            self.small.keep(&near.iter().collect());
+        }
         for i in first..self.lines.len() {
             if y > page.bottom() {
                 break;

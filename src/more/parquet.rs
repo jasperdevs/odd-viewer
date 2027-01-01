@@ -827,6 +827,14 @@ impl Far for Table {
     fn is_number(&self, i: usize, c: usize) -> bool {
         i > 0 && self.columns.get(c).is_some_and(|c| c.is_number())
     }
+
+    fn cell(&self, i: usize, c: usize) -> String {
+        let Some(row) = i.checked_sub(1).filter(|_| c < self.columns.len()) else {
+            return self.row(i).into_iter().nth(c).unwrap_or_default();
+        };
+        let Some(g) = self.groups.partition_point(|g| g.0 <= row).checked_sub(1) else { return String::new() };
+        Table::cell(self, g, c, row - self.groups[g].0).unwrap_or_default()
+    }
 }
 
 pub fn read(path: &Path) -> Result<Vec<(String, Sheet)>, String> {
@@ -853,6 +861,10 @@ mod tests {
         assert_eq!(t.row(0), ["id", "name", "price", "day", "at", "tags"]);
         assert_eq!(t.height(), 301);
         assert_eq!(t.row(1), ["0", "name 0", "0", "1970-01-01", "2024-02-29 12:00:00", ""]);
+        for i in 0..t.height() {
+            let row = t.row(i);
+            (0..8).for_each(|c| assert_eq!(Far::cell(&t, i, c), row.get(c).cloned().unwrap_or_default()));
+        }
         assert_eq!(t.row(4), ["3", "", "0.75", "1970-01-04", "2024-02-29 12:00:03", "t0, t1, t2"]);
         assert_eq!(t.row(300)[..3], ["299", "name 299", "74.75"]);
         assert!(t.is_number(1, 0) && !t.is_number(1, 1));

@@ -1,9 +1,15 @@
 //! Pictures in memory: reading them, smaller copies for far away, and the ones that move.
 
 pub mod decode;
+mod drawing;
 mod fonts;
+pub mod jpeg;
+mod parts;
+mod png;
 mod psd;
 pub mod store;
+
+pub use drawing::Drawing;
 
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -124,23 +130,6 @@ impl Turn {
     pub fn flip(self) -> Turn {
         // Mirrored as you see it: a turn before counts the other way round.
         Turn { quarter: (4 - self.quarter) % 4, mirror: !self.mirror }
-    }
-}
-
-/// A drawing made of lines, such as SVG. It is drawn again when you come closer.
-pub struct Drawing {
-    pub tree: resvg::usvg::Tree,
-}
-
-impl Drawing {
-    /// The part that starts at x, y, in a scale, as `w` times `h` points.
-    pub fn draw(&self, x: f32, y: f32, scale: f32, w: u32, h: u32) -> Option<Pixels> {
-        let mut to = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1))?;
-        let t = resvg::tiny_skia::Transform::from_scale(scale, scale).post_translate(-x * scale, -y * scale);
-        resvg::render(&self.tree, t, &mut to.as_mut());
-        let mut data = to.take();
-        data.par_chunks_mut(1 << 16).for_each(|c| c.chunks_exact_mut(4).for_each(|p| p.swap(0, 2)));
-        Some(Pixels { w: w.max(1), h: h.max(1), data })
     }
 }
 

@@ -5,7 +5,7 @@ use crate::model::{Corner, Model};
 use crate::settings::Settings;
 use crate::ui::*;
 use crate::view::*;
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{E_FAIL, HWND};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Direct3D::Fxc::*;
@@ -95,12 +95,25 @@ unsafe fn compile(name: PCSTR, kind: PCSTR) -> Result<Vec<u8>> {
     Ok(std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize()).to_vec())
 }
 
+/// What the card runs for each corner and each point. It is the same for every model, so it is made only once.
+fn programs() -> Option<&'static (Vec<u8>, Vec<u8>)> {
+    static MADE: std::sync::OnceLock<Option<(Vec<u8>, Vec<u8>)>> = std::sync::OnceLock::new();
+    let made = MADE.get_or_init(|| {
+        let (v, p) = rayon::join(
+            || unsafe { compile(s!("corner"), s!("vs_4_0")).ok() },
+            || unsafe { compile(s!("dot_"), s!("ps_4_0")).ok() },
+        );
+        v.zip(p)
+    });
+    made.as_ref()
+}
+
 impl Card {
     unsafe fn new(d: &ID3D11Device, m: &Model) -> Result<Card> {
-        let (v, p) = (compile(s!("corner"), s!("vs_4_0"))?, compile(s!("dot_"), s!("ps_4_0"))?);
+        let (v, p) = programs().ok_or(E_FAIL)?;
         let (mut vs, mut ps, mut layout, mut corners, mut with) = (None, None, None, None, None);
-        d.CreateVertexShader(&v, None, Some(&mut vs))?;
-        d.CreatePixelShader(&p, None, Some(&mut ps))?;
+        d.CreateVertexShader(v, None, Some(&mut vs))?;
+        d.CreatePixelShader(p, None, Some(&mut ps))?;
         let field = |name: PCSTR, format, at| D3D11_INPUT_ELEMENT_DESC {
             SemanticName: name,
             Format: format,
@@ -114,7 +127,7 @@ impl Card {
             field(s!("TEXCOORD"), DXGI_FORMAT_R32G32_FLOAT, 24),
             field(s!("COLOR"), DXGI_FORMAT_R32G32B32A32_FLOAT, 32),
         ];
-        d.CreateInputLayout(&fields, &v, Some(&mut layout))?;
+        d.CreateInputLayout(&fields, v, Some(&mut layout))?;
         let about = D3D11_BUFFER_DESC {
             ByteWidth: (m.corners.len() * size_of::<Corner>()) as u32,
             Usage: D3D11_USAGE_IMMUTABLE,
@@ -270,7 +283,8 @@ impl Card {
 
 impl ModelView {
     pub fn new(m: Model) -> ModelView {
-        let (middle, round) = m.bounds();
+        // Made here, so that the window does not have to wait for them.
+        let ((middle, round), _) = rayon::join(|| m.bounds(), programs);
         let triangles = m.corners.len() / if m.points { 1 } else { 3 };
         ModelView {
             m,

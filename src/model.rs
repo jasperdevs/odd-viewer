@@ -2,10 +2,12 @@
 
 use crate::doc::{markdown::unbase64, web, xml};
 use crate::picture::{Pixels, decode};
+use rayon::prelude::*;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug)]
@@ -69,15 +71,54 @@ fn unit(a: [f32; 3]) -> [f32; 3] {
     if l > 0.0 { a.map(|v| v / l) } else { [0.0, 0.0, 1.0] }
 }
 
+/// A triangle that has one direction.
+fn flat(p: [[f32; 3]; 3], color: [f32; 4]) -> [Corner; 3] {
+    let normal = unit(cross(minus(p[1], p[0]), minus(p[2], p[0])));
+    p.map(|at| Corner { at, normal, uv: [0.0; 2], color })
+}
+
+/// Text in pieces of whole lines, so that many threads can read it.
+fn pieces(d: &[u8]) -> Vec<&[u8]> {
+    let each = (d.len() / (rayon::current_num_threads() * 4)).max(64 << 10);
+    let (mut out, mut rest) = (vec![], d);
+    while !rest.is_empty() {
+        let n = rest.get(each..).and_then(|r| memchr::memchr(b'\n', r)).map_or(rest.len(), |n| each + n + 1);
+        let (a, b) = rest.split_at(n);
+        out.push(a);
+        rest = b;
+    }
+    out
+}
+
+/// What many threads have made, one after another. It is as large as it has to be and not more.
+fn joined<T: Copy + Send + Sync>(mut all: Vec<Vec<T>>) -> Vec<T> {
+    if all.len() < 2 {
+        return all.pop().unwrap_or_default();
+    }
+    let n = all.iter().map(|a| a.len()).sum();
+    let mut out = Vec::with_capacity(n);
+    let (mut rest, mut to) = (&mut out.spare_capacity_mut()[..n], vec![]);
+    for a in &all {
+        let (now, later) = rest.split_at_mut(a.len());
+        to.push(now);
+        rest = later;
+    }
+    to.into_par_iter().zip(all).for_each(|(to, a)| {
+        to.write_copy_of_slice(&a);
+    });
+    // All of them together are exactly as many.
+    unsafe { out.set_len(n) };
+    out
+}
+
 impl Model {
-    fn flat(&mut self, p: [[f32; 3]; 3], color: [f32; 4]) {
-        let normal = unit(cross(minus(p[1], p[0]), minus(p[2], p[0])));
-        self.corners.extend(p.map(|at| Corner { at, normal, uv: [0.0; 2], color }));
+    fn end_part(&mut self, picture: Option<usize>) {
+        self.end_part_at(self.corners.len(), picture);
     }
 
-    fn end_part(&mut self, picture: Option<usize>) {
+    fn end_part_at(&mut self, to: usize, picture: Option<usize>) {
         let from = self.parts.last().map_or(0, |p| p.corners.end);
-        let to = self.corners.len() as u32;
+        let to = to as u32;
         if to > from {
             self.parts.push(Part { corners: from..to, picture });
         }
@@ -85,13 +126,16 @@ impl Model {
 
     /// The middle, and how far the farthest corner is from it.
     pub fn bounds(&self) -> ([f32; 3], f32) {
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for c in &self.corners {
+        let none = || ([f32::MAX; 3], [f32::MIN; 3]);
+        let wider = |(mut lo, mut hi): ([f32; 3], [f32; 3]), (a, b): ([f32; 3], [f32; 3])| {
             for i in 0..3 {
-                lo[i] = lo[i].min(c.at[i]);
-                hi[i] = hi[i].max(c.at[i]);
+                lo[i] = lo[i].min(a[i]);
+                hi[i] = hi[i].max(b[i]);
             }
-        }
+            (lo, hi)
+        };
+        let part = self.corners.par_chunks(1 << 14).map(|c| c.iter().fold(none(), |b, c| wider(b, (c.at, c.at))));
+        let (lo, hi) = part.reduce(none, wider);
         let mid: [f32; 3] = std::array::from_fn(|i| (lo[i] + hi[i]) / 2.0);
         let d = minus(hi, mid);
         (mid, (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-9))
@@ -103,7 +147,7 @@ impl Model {
     /// after it would be put together wrong.
     fn leave_out_broken(&mut self) {
         let good = |c: &Corner| c.at.iter().all(|v| v.is_finite());
-        if self.points || self.corners.iter().all(good) {
+        if self.points || self.corners.par_chunks(1 << 14).all(|c| c.iter().all(good)) {
             return;
         }
         let Some(one) = self.corners.iter().copied().find(good) else { return self.corners.clear() };
@@ -146,26 +190,24 @@ fn u32_at(d: &[u8], i: usize) -> u32 {
 }
 
 fn stl(d: &[u8]) -> Option<Model> {
-    let mut m = Model { up: 2, ..Default::default() };
     let n = u32_at(d, 80) as usize;
     let as_text = d.trim_ascii_start().starts_with(b"solid") && d.len() != 84 + n * 50;
-    if as_text {
-        let mut p = vec![];
-        for l in String::from_utf8_lossy(d).lines() {
-            if let Some(r) = l.trim().strip_prefix("vertex") {
-                p.push(three(r)?);
-            }
-        }
-        for t in p.chunks_exact(3) {
-            m.flat([t[0], t[1], t[2]], GREY);
-        }
+    let all: Vec<[Corner; 3]> = if as_text {
+        let text = String::from_utf8_lossy(d);
+        let points = pieces(text.as_bytes()).into_par_iter().map(|p| {
+            let p = std::str::from_utf8(p).ok()?;
+            p.lines().filter_map(|l| l.trim().strip_prefix("vertex")).map(three).collect::<Option<Vec<_>>>()
+        });
+        let points = joined(points.collect::<Option<Vec<_>>>()?);
+        points.par_chunks_exact(3).map(|t| flat([t[0], t[1], t[2]], GREY)).collect()
     } else {
-        for t in d.get(84..)?.chunks_exact(50).take(n) {
+        let one = |t: &[u8]| {
             let p = |i: usize| [f32_at(t, i), f32_at(t, i + 4), f32_at(t, i + 8)];
-            m.flat([p(12), p(24), p(36)], GREY);
-        }
-    }
-    Some(m)
+            flat([p(12), p(24), p(36)], GREY)
+        };
+        d.get(84..)?.par_chunks_exact(50).take(n).map(one).collect()
+    };
+    Some(Model { up: 2, corners: all.into_flattened(), ..Default::default() })
 }
 
 fn three(s: &str) -> Option<[f32; 3]> {
@@ -173,105 +215,189 @@ fn three(s: &str) -> Option<[f32; 3]> {
     Some([i.next()?, i.next()?, i.next()?])
 }
 
-fn obj(d: &[u8], path: &Path) -> Option<Model> {
-    let text = String::from_utf8_lossy(d);
-    let mut m = Model { up: 1, ..Default::default() };
-    let (mut at, mut uv, mut normal, mut tint) = (vec![], vec![], vec![], vec![]);
-    let mut looks: HashMap<String, ([f32; 4], Option<usize>)> = HashMap::new();
-    let mut now = (GREY, None);
-    let folder = path.parent()?;
-    for l in text.lines() {
-        let l = l.trim();
-        let (what, rest) = l.split_once(char::is_whitespace).unwrap_or((l, ""));
+/// What comes before the faces in one piece of an OBJ.
+#[derive(Default)]
+struct Points<'a> {
+    at: Vec<[f32; 3]>,
+    /// Empty when none has a color.
+    tint: Vec<Option<[f32; 4]>>,
+    uv: Vec<[f32; 2]>,
+    normal: Vec<[f32; 3]>,
+    /// The colors that are chosen, and the files they are in.
+    looks: Vec<(bool, &'a str)>,
+}
+
+fn words(l: &str) -> (&str, &str) {
+    let l = l.trim();
+    l.split_once(char::is_whitespace).unwrap_or((l, ""))
+}
+
+fn points(text: &str) -> Option<Points<'_>> {
+    let mut o = Points::default();
+    for (what, rest) in text.lines().map(words) {
         match what {
             "v" => {
-                let v: Vec<f32> = rest.split_ascii_whitespace().filter_map(|v| v.parse().ok()).collect();
-                at.push([*v.first()?, *v.get(1)?, *v.get(2)?]);
-                tint.push(if v.len() >= 6 { Some([v[3], v[4], v[5], 1.0]) } else { None });
+                let (mut v, mut n) = ([0f32; 6], 0);
+                for k in rest.split_ascii_whitespace().filter_map(|v| v.parse().ok()).take(6) {
+                    v[n] = k;
+                    n += 1;
+                }
+                if n < 3 {
+                    return None;
+                }
+                if n == 6 && o.tint.is_empty() {
+                    o.tint.resize(o.at.len(), None);
+                }
+                if n == 6 || !o.tint.is_empty() {
+                    o.tint.push((n == 6).then_some([v[3], v[4], v[5], 1.0]));
+                }
+                o.at.push([v[0], v[1], v[2]]);
             }
             "vt" => {
                 let mut i = rest.split_ascii_whitespace().map(|v| v.parse().unwrap_or(0.0));
-                uv.push([i.next().unwrap_or(0.0), 1.0 - i.next().unwrap_or(0.0)]);
+                o.uv.push([i.next().unwrap_or(0.0), 1.0 - i.next().unwrap_or(0.0)]);
             }
-            "vn" => normal.push(three(rest).unwrap_or_default()),
-            "usemtl" => {
-                m.end_part(now.1);
-                now = looks.get(rest.trim()).copied().unwrap_or((GREY, None));
+            "vn" => o.normal.push(three(rest).unwrap_or_default()),
+            "usemtl" => o.looks.push((true, rest.trim())),
+            "mtllib" => o.looks.push((false, rest.trim())),
+            _ => {}
+        }
+    }
+    Some(o)
+}
+
+type Look = ([f32; 4], Option<usize>);
+
+/// The colors of an OBJ, which are in a file beside it.
+fn add_looks(folder: &Path, name: &str, looks: &mut HashMap<String, Look>, pictures: &mut Vec<Pixels>) {
+    let mut name_of = String::new();
+    // Without its colors it can still be seen.
+    let text = beside(folder, name)
+        .and_then(|p| std::fs::read(p).ok())
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .unwrap_or_default();
+    for l in text.lines() {
+        let (what, rest) = l.trim().split_once(char::is_whitespace).unwrap_or(("", ""));
+        match what {
+            "newmtl" => {
+                name_of = rest.trim().into();
+                looks.insert(name_of.clone(), (GREY, None));
             }
-            "mtllib" => {
-                let mut name = String::new();
-                // Without its colors it can still be seen.
-                for l in beside(folder, rest.trim())
-                    .and_then(|p| std::fs::read(p).ok())
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_default()
-                    .lines()
-                {
-                    let (what, rest) = l.trim().split_once(char::is_whitespace).unwrap_or(("", ""));
-                    match what {
-                        "newmtl" => {
-                            name = rest.trim().into();
-                            looks.insert(name.clone(), (GREY, None));
-                        }
-                        "Kd" => {
-                            if let (Some(c), Some(l)) = (three(rest), looks.get_mut(&name)) {
-                                l.0 = [c[0], c[1], c[2], 1.0];
-                            }
-                        }
-                        "map_Kd" => {
-                            let p = beside(folder, rest.trim())
-                                .and_then(|p| std::fs::read(p).ok())
-                                .and_then(decode::memory);
-                            if let (Some(p), Some(l)) = (p, looks.get_mut(&name)) {
-                                m.pictures.push(p);
-                                *l = ([1.0; 4], Some(m.pictures.len() - 1));
-                            }
-                        }
-                        _ => {}
-                    }
+            "Kd" => {
+                if let (Some(c), Some(l)) = (three(rest), looks.get_mut(&name_of)) {
+                    l.0 = [c[0], c[1], c[2], 1.0];
                 }
             }
-            "f" => {
-                let index = |s: Option<&str>, n: usize| -> Option<usize> {
-                    let i: i64 = s?.parse().ok()?;
-                    let i = if i < 0 { n as i64 + i } else { i - 1 };
-                    usize::try_from(i).ok().filter(|i| *i < n)
-                };
-                let mut face: Vec<Corner> = vec![];
-                let mut smooth = true;
-                for c in rest.split_ascii_whitespace() {
-                    let mut p = c.split('/');
-                    let Some(i) = index(p.next(), at.len()) else { continue };
-                    let t = index(p.next(), uv.len()).map_or([0.0; 2], |i| uv[i]);
-                    let n = index(p.next(), normal.len()).map(|i| normal[i]);
-                    smooth &= n.is_some();
-                    face.push(Corner {
-                        at: at[i],
-                        normal: n.unwrap_or_default(),
-                        uv: t,
-                        color: tint[i].unwrap_or(now.0),
-                    });
-                }
-                for k in 2..face.len() {
-                    let mut t = [face[0], face[k - 1], face[k]];
-                    if !smooth {
-                        let n = unit(cross(minus(t[1].at, t[0].at), minus(t[2].at, t[0].at)));
-                        t.iter_mut().for_each(|c| c.normal = n);
-                    }
-                    m.corners.extend(t);
+            "map_Kd" => {
+                let p = beside(folder, rest.trim()).and_then(|p| std::fs::read(p).ok()).and_then(decode::memory);
+                if let (Some(p), Some(l)) = (p, looks.get_mut(&name_of)) {
+                    pictures.push(p);
+                    *l = ([1.0; 4], Some(pictures.len() - 1));
                 }
             }
             _ => {}
         }
     }
+}
+
+/// First all points are read, by many threads, and then all faces. A face only knows the points that come before it in
+/// the file, and it may count them backwards from where it stands, so each piece is told how many there are before it.
+fn obj(d: &[u8], path: &Path) -> Option<Model> {
+    let text = String::from_utf8_lossy(d);
+    let folder = path.parent()?;
+    let parts: Vec<&str> =
+        pieces(text.as_bytes()).into_iter().map(std::str::from_utf8).collect::<Result<_, _>>().ok()?;
+    let mut read: Vec<Points> = parts.par_iter().map(|p| points(p)).collect::<Option<_>>()?;
+    let mut m = Model { up: 1, ..Default::default() };
+    let mut looks: HashMap<String, Look> = HashMap::new();
+    let (mut now, mut before) = ((GREY, None), [0; 3]);
+    // For each piece: how much there is before it, the look it begins with, and those that follow.
+    let mut starts = vec![];
+    for p in &read {
+        let mut own = vec![now];
+        for (chosen, name) in &p.looks {
+            if *chosen {
+                now = looks.get(*name).copied().unwrap_or((GREY, None));
+                own.push(now);
+            } else {
+                add_looks(folder, name, &mut looks, &mut m.pictures);
+            }
+        }
+        starts.push((before, own));
+        before = [before[0] + p.at.len(), before[1] + p.uv.len(), before[2] + p.normal.len()];
+    }
+    let tinted = read.iter().any(|p| !p.tint.is_empty());
+    if tinted {
+        read.iter_mut().for_each(|p| p.tint.resize(p.at.len(), None));
+    }
+    let tint = joined(read.iter_mut().map(|p| std::mem::take(&mut p.tint)).collect());
+    let uv = joined(read.iter_mut().map(|p| std::mem::take(&mut p.uv)).collect());
+    let normal = joined(read.iter_mut().map(|p| std::mem::take(&mut p.normal)).collect());
+    let at = joined(read.into_iter().map(|p| p.at).collect());
+    let tint = |i: usize| tint.get(i).copied().flatten();
+
+    let faces = |(text, (before, looks)): (&&str, &([usize; 3], Vec<Look>))| {
+        let [mut ats, mut uvs, mut normals] = *before;
+        let (mut out, mut ends, mut look) = (Vec::<Corner>::new(), vec![], 0);
+        let mut face: Vec<Corner> = vec![];
+        for (what, rest) in text.lines().map(words) {
+            match what {
+                "v" => ats += 1,
+                "vt" => uvs += 1,
+                "vn" => normals += 1,
+                "usemtl" => {
+                    ends.push(out.len());
+                    look += 1;
+                }
+                "f" => {
+                    let index = |s: Option<&str>, n: usize| -> Option<usize> {
+                        let i: i64 = s?.parse().ok()?;
+                        let i = if i < 0 { n as i64 + i } else { i - 1 };
+                        usize::try_from(i).ok().filter(|i| *i < n)
+                    };
+                    face.clear();
+                    let mut smooth = true;
+                    for c in rest.split_ascii_whitespace() {
+                        let mut p = c.split('/');
+                        let Some(i) = index(p.next(), ats) else { continue };
+                        let t = index(p.next(), uvs).map_or([0.0; 2], |i| uv[i]);
+                        let n = index(p.next(), normals).map(|i| normal[i]);
+                        smooth &= n.is_some();
+                        face.push(Corner {
+                            at: at[i],
+                            normal: n.unwrap_or_default(),
+                            uv: t,
+                            color: tint(i).unwrap_or(looks[look].0),
+                        });
+                    }
+                    for k in 2..face.len() {
+                        let mut t = [face[0], face[k - 1], face[k]];
+                        if !smooth {
+                            let n = unit(cross(minus(t[1].at, t[0].at), minus(t[2].at, t[0].at)));
+                            t.iter_mut().for_each(|c| c.normal = n);
+                        }
+                        out.extend(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (out, ends)
+    };
+    let (corners, ends): (Vec<_>, Vec<_>) = parts.par_iter().zip(&starts).map(faces).unzip();
+    let mut from = 0;
+    for ((c, ends), (_, looks)) in corners.iter().zip(ends).zip(&starts) {
+        for (end, look) in ends.into_iter().zip(looks) {
+            m.end_part_at(from + end, look.1);
+        }
+        from += c.len();
+    }
+    m.corners = joined(corners);
     m.end_part(now.1);
     if m.corners.is_empty() && !at.is_empty() {
         m.points = true;
-        m.corners = at
-            .iter()
-            .zip(&tint)
-            .map(|(p, t)| Corner { at: *p, color: t.unwrap_or(GREY), ..Default::default() })
-            .collect();
+        let one = |(i, p): (usize, &[f32; 3])| Corner { at: *p, color: tint(i).unwrap_or(GREY), ..Default::default() };
+        m.corners = at.par_iter().enumerate().map(one).collect();
     }
     Some(m)
 }
@@ -281,125 +407,306 @@ fn beside(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
     crate::files::named_in(folder, name, false)
 }
 
-fn ply(d: &[u8]) -> Option<Model> {
-    let end = memchr::memmem::find(d, b"end_header")?;
-    let body = end + memchr::memchr(b'\n', &d[end..])? + 1;
-    let head = String::from_utf8_lossy(&d[..end]).into_owned();
-    // Name, how many, and its values: (name, kind, kind of the count if it is a list)
-    type Values = Vec<(String, String, Option<String>)>;
-    let mut parts: Vec<(String, usize, Values)> = vec![];
-    let mut format = "";
-    for l in head.lines() {
-        let w: Vec<&str> = l.split_ascii_whitespace().collect();
-        match w.as_slice() {
-            ["format", f, ..] => format = f,
-            ["element", n, many] => parts.push((n.to_string(), many.parse().ok()?, vec![])),
-            ["property", "list", c, k, n] => {
-                parts.last_mut()?.2.push((n.to_string(), k.to_string(), Some(c.to_string())))
-            }
-            ["property", k, n] => parts.last_mut()?.2.push((n.to_string(), k.to_string(), None)),
-            _ => {}
+/// What a number in a PLY is for.
+#[derive(Clone, Copy, PartialEq)]
+enum For {
+    At(usize),
+    Normal(usize),
+    Color(usize),
+    Faces,
+    Nothing,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Number {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    F32,
+    F64,
+}
+
+impl Number {
+    fn of(name: &str) -> Number {
+        match name {
+            "char" | "int8" => Number::I8,
+            "uchar" | "uint8" => Number::U8,
+            "short" | "int16" => Number::I16,
+            "ushort" | "uint16" => Number::U16,
+            "int" | "int32" => Number::I32,
+            "uint" | "uint32" => Number::U32,
+            "double" | "float64" => Number::F64,
+            _ => Number::F32,
         }
     }
-    let (as_text, large_first) = (format == "ascii", format.ends_with("big_endian"));
-    let mut at = body;
-    let mut take = |kind: &str| -> Option<f64> {
-        if as_text {
+}
+
+struct Field {
+    what: For,
+    kind: Number,
+    /// The kind of the count, if it is a list.
+    list: Option<Number>,
+    /// A color is from 0 to 1 and not to 255.
+    small: bool,
+}
+
+/// Takes one number after another out of a PLY.
+struct Numbers<'a> {
+    d: &'a [u8],
+    at: usize,
+    as_text: bool,
+    large_first: bool,
+}
+
+impl Numbers<'_> {
+    fn take(&mut self, kind: Number) -> Option<f64> {
+        let (d, mut at) = (self.d, self.at);
+        if self.as_text {
             while d.get(at)?.is_ascii_whitespace() {
                 at += 1;
             }
             let n = d[at..].iter().position(|b| b.is_ascii_whitespace()).unwrap_or(d.len() - at);
-            let v = std::str::from_utf8(&d[at..at + n]).ok()?.parse().ok();
-            at += n;
-            return v;
+            self.at = at + n;
+            let word = &d[at..at + n];
+            // Most are whole, and those are read much faster this way.
+            if n < 16 && word.iter().all(|b| b.is_ascii_digit()) {
+                return Some(word.iter().fold(0u64, |a, b| a * 10 + (b - b'0') as u64) as f64);
+            }
+            return std::str::from_utf8(word).ok()?.parse().ok();
         }
         let n = match kind {
-            "char" | "uchar" | "int8" | "uint8" => 1,
-            "short" | "ushort" | "int16" | "uint16" => 2,
-            "double" | "float64" => 8,
+            Number::I8 | Number::U8 => 1,
+            Number::I16 | Number::U16 => 2,
+            Number::F64 => 8,
             _ => 4,
         };
         let mut b = [0u8; 8];
         b[..n].copy_from_slice(d.get(at..at + n)?);
-        at += n;
-        if large_first {
+        self.at = at + n;
+        if self.large_first {
             b[..n].reverse();
         }
         let two = u16::from_le_bytes([b[0], b[1]]);
         let four = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
         Some(match kind {
-            "char" | "int8" => b[0] as i8 as f64,
-            "uchar" | "uint8" => b[0] as f64,
-            "short" | "int16" => two as i16 as f64,
-            "ushort" | "uint16" => two as f64,
-            "int" | "int32" => four as i32 as f64,
-            "uint" | "uint32" => four as f64,
-            "double" | "float64" => f64::from_le_bytes(b),
-            _ => f32::from_bits(four) as f64,
+            Number::I8 => b[0] as i8 as f64,
+            Number::U8 => b[0] as f64,
+            Number::I16 => two as i16 as f64,
+            Number::U16 => two as f64,
+            Number::I32 => four as i32 as f64,
+            Number::U32 => four as f64,
+            Number::F64 => f64::from_le_bytes(b),
+            Number::F32 => f32::from_bits(four) as f64,
         })
-    };
-    let mut points: Vec<Corner> = vec![];
-    let mut m = Model { up: 2, ..Default::default() };
-    for (name, many, values) in &parts {
+    }
+
+    /// One point, or the numbers of the points of one face.
+    fn one(&mut self, values: &[Field], face: &mut Vec<usize>) -> Option<Corner> {
+        let mut c = Corner { color: GREY, ..Default::default() };
+        face.clear();
+        for v in values {
+            if let Some(count) = v.list {
+                for _ in 0..self.take(count)? as usize {
+                    let n = self.take(v.kind)?;
+                    if v.what == For::Faces {
+                        face.push(n as usize);
+                    }
+                }
+                continue;
+            }
+            let n = self.take(v.kind)? as f32;
+            match v.what {
+                For::At(i) => c.at[i] = n,
+                For::Normal(i) => c.normal[i] = n,
+                For::Color(i) => c.color[i] = if v.small { n } else { n / 255.0 },
+                _ => {}
+            }
+        }
+        Some(c)
+    }
+}
+
+/// The triangles of a face.
+fn add_face(face: &[usize], points: &[Corner], out: &mut Vec<Corner>) -> Option<()> {
+    for k in 2..face.len() {
+        let mut t = [*points.get(face[0])?, *points.get(face[k - 1])?, *points.get(face[k])?];
+        if t.iter().any(|c| c.normal == [0.0; 3]) {
+            let n = unit(cross(minus(t[1].at, t[0].at), minus(t[2].at, t[0].at)));
+            t.iter_mut().for_each(|c| c.normal = n);
+        }
+        out.extend(t);
+    }
+    Some(())
+}
+
+struct Element {
+    name: String,
+    many: usize,
+    values: Vec<Field>,
+}
+
+fn ply(d: &[u8]) -> Option<Model> {
+    let end = memchr::memmem::find(d, b"end_header")?;
+    let body = end + memchr::memchr(b'\n', &d[end..])? + 1;
+    let head = String::from_utf8_lossy(&d[..end]).into_owned();
+    let mut parts: Vec<Element> = vec![];
+    let mut format = "";
+    for l in head.lines() {
+        let w: Vec<&str> = l.split_ascii_whitespace().collect();
+        match w.as_slice() {
+            ["format", f, ..] => format = f,
+            ["element", n, many] => {
+                parts.push(Element { name: n.to_string(), many: many.parse().ok()?, values: vec![] })
+            }
+            ["property", "list", c, k, n] => {
+                let what = if n.starts_with("vertex_ind") { For::Faces } else { For::Nothing };
+                let v = Field { what, kind: Number::of(k), list: Some(Number::of(c)), small: false };
+                parts.last_mut()?.values.push(v)
+            }
+            ["property", k, n] => {
+                let what = match *n {
+                    "x" => For::At(0),
+                    "y" => For::At(1),
+                    "z" => For::At(2),
+                    "nx" => For::Normal(0),
+                    "ny" => For::Normal(1),
+                    "nz" => For::Normal(2),
+                    "red" | "r" => For::Color(0),
+                    "green" | "g" => For::Color(1),
+                    "blue" | "b" => For::Color(2),
+                    _ => For::Nothing,
+                };
+                let small = matches!(*k, "float" | "float32" | "double");
+                parts.last_mut()?.values.push(Field { what, kind: Number::of(k), list: None, small })
+            }
+            _ => {}
+        }
+    }
+    // Without nx what else is said of a direction does not count.
+    for p in &mut parts {
+        if !p.values.iter().any(|v| v.what == For::Normal(0)) {
+            p.values.iter_mut().filter(|v| matches!(v.what, For::Normal(_))).for_each(|v| v.what = For::Nothing);
+        }
+    }
+    let from = Numbers { d, at: body, as_text: format == "ascii", large_first: format.ends_with("big_endian") };
+    ply_at_once(&from, &parts).or_else(|| ply_in_turn(from, &parts))
+}
+
+fn ply_model(points: Vec<Corner>, corners: Vec<Corner>) -> Model {
+    let only_points = corners.is_empty();
+    Model { up: 2, points: only_points, corners: if only_points { points } else { corners }, ..Default::default() }
+}
+
+/// Any PLY, one number after another.
+fn ply_in_turn(mut from: Numbers, parts: &[Element]) -> Option<Model> {
+    let (mut points, mut corners, mut face) = (vec![], vec![], vec![]);
+    for Element { name, many, values } in parts {
         // Without values nothing would be read, and it would never end.
         if values.is_empty() && *many > 0 {
             return None;
         }
-        let has_normal = values.iter().any(|v| v.0 == "nx");
         for _ in 0..*many {
-            let mut c = Corner { color: GREY, ..Default::default() };
-            let mut face: Vec<usize> = vec![];
-            for (n, kind, list) in values {
-                if let Some(count) = list {
-                    let k = take(count)? as usize;
-                    for _ in 0..k {
-                        let v = take(kind)?;
-                        if n.starts_with("vertex_ind") {
-                            face.push(v as usize);
-                        }
-                    }
-                    continue;
-                }
-                let v = take(kind)?;
-                let tint =
-                    if matches!(kind.as_str(), "float" | "float32" | "double") { v as f32 } else { v as f32 / 255.0 };
-                match n.as_str() {
-                    "x" => c.at[0] = v as f32,
-                    "y" => c.at[1] = v as f32,
-                    "z" => c.at[2] = v as f32,
-                    "nx" => c.normal[0] = v as f32,
-                    "ny" => c.normal[1] = v as f32,
-                    "nz" => c.normal[2] = v as f32,
-                    "red" | "r" => c.color[0] = tint,
-                    "green" | "g" => c.color[1] = tint,
-                    "blue" | "b" => c.color[2] = tint,
-                    _ => {}
-                }
-            }
-            if points.len().max(m.corners.len()) > MOST {
+            let c = from.one(values, &mut face)?;
+            if points.len().max(corners.len()) > MOST {
                 break;
             }
             if name == "vertex" {
-                if !has_normal {
-                    c.normal = [0.0; 3];
-                }
                 points.push(c);
             }
-            for k in 2..face.len() {
-                let mut t = [*points.get(face[0])?, *points.get(face[k - 1])?, *points.get(face[k])?];
-                if t.iter().any(|c| c.normal == [0.0; 3]) {
-                    let n = unit(cross(minus(t[1].at, t[0].at), minus(t[2].at, t[0].at)));
-                    t.iter_mut().for_each(|c| c.normal = n);
-                }
-                m.corners.extend(t);
-            }
+            add_face(&face, &points, &mut corners)?;
         }
     }
-    if m.corners.is_empty() {
-        m.points = true;
-        m.corners = points;
+    Some(ply_model(points, corners))
+}
+
+/// The same by many threads. That works when it is known where each point and face begins: in text one stands in each
+/// line, and in numbers all are equally long. Whoever reads one sees whether that is so. Nothing when it is not.
+fn ply_at_once(from: &Numbers, parts: &[Element]) -> Option<Model> {
+    let mut rest = from.d.get(from.at..)?;
+    let (mut points, mut corners) = (vec![], vec![]);
+    for Element { name, many, values } in parts.iter().filter(|p| p.many > 0) {
+        let lists = values.iter().any(|v| v.list.is_some());
+        let is_point = name == "vertex";
+        if values.is_empty() || *many > MOST || (is_point && lists) {
+            return None;
+        }
+        let of = |d| Numbers { d, at: 0, ..*from };
+        // Where each thread begins, and how many it has.
+        let mut work: Vec<(&[u8], usize)> = vec![];
+        let mut long = 0;
+        if from.as_text {
+            let all = pieces(rest);
+            let lines: Vec<usize> = all.par_iter().map(|p| memchr::memchr_iter(b'\n', p).count()).collect();
+            let (mut left, mut end) = (*many, 0);
+            for (p, n) in all.into_iter().zip(lines) {
+                if n >= left {
+                    let n = memchr::memchr_iter(b'\n', p).nth(left - 1)? + 1;
+                    work.push((&p[..n], left));
+                    (end, left) = (end + n, 0);
+                    break;
+                }
+                work.push((p, n));
+                (end, left) = (end + p.len(), left - n);
+            }
+            if left > 0 {
+                // The last line may have no end.
+                if left > 1 || rest.ends_with(b"\n") {
+                    return None;
+                }
+                work.last_mut()?.1 += 1;
+            }
+            rest = &rest[end..];
+        } else {
+            let mut first = of(rest);
+            first.one(values, &mut vec![])?;
+            long = first.at;
+            let (now, later) = rest.split_at_checked(long.checked_mul(*many)?)?;
+            work.extend(now.chunks(long * 4096).map(|c| (c, c.len() / long)));
+            rest = later;
+        }
+        let so_far = AtomicUsize::new(0);
+        let made = work.into_par_iter().map(|(d, many)| {
+            let (mut out, mut face, mut told) = (Vec::with_capacity(if is_point { many } else { 0 }), vec![], 0);
+            let mut left = d;
+            for _ in 0..many {
+                let (now, later) = if from.as_text {
+                    left.split_at(memchr::memchr(b'\n', left).map_or(left.len(), |n| n + 1))
+                } else {
+                    left.split_at(long)
+                };
+                left = later;
+                let mut n = of(now);
+                let c = n.one(values, &mut face)?;
+                if !now[n.at..].iter().all(|b| from.as_text && b.is_ascii_whitespace()) {
+                    return None;
+                }
+                if is_point {
+                    out.push(c);
+                } else {
+                    add_face(&face, &points, &mut out)?;
+                    // A few long faces can ask for more than there is memory.
+                    if out.len() - told > 100_000 {
+                        if so_far.fetch_add(out.len() - told, Relaxed) > MOST {
+                            return None;
+                        }
+                        told = out.len();
+                    }
+                }
+            }
+            Some(out)
+        });
+        let made = joined(made.collect::<Option<Vec<_>>>()?);
+        match is_point {
+            true if points.is_empty() => points = made,
+            false if corners.is_empty() => corners = made,
+            _ if made.is_empty() => {}
+            _ => return None,
+        }
     }
-    Some(m)
+    Some(ply_model(points, corners))
 }
 
 fn threemf(d: &[u8]) -> Option<Model> {
@@ -471,7 +778,7 @@ fn add_3mf(objects: &HashMap<(&str, &str), &xml::Node>, file: &str, id: &str, by
         for t in mesh.kid("triangles").into_iter().flat_map(|t| &t.kids).filter(|t| t.name == "triangle") {
             let p = |a: &str| t.attr(a).and_then(|v| v.parse::<usize>().ok()).and_then(|i| points.get(i)).copied();
             if let (Some(a), Some(b), Some(c)) = (p("v1"), p("v2"), p("v3")) {
-                m.flat([a, b, c], GREY);
+                m.corners.extend(flat([a, b, c], GREY));
             }
         }
     }
@@ -633,27 +940,40 @@ fn gltf(d: &[u8], path: &Path) -> Option<Model> {
                 _ => (0..at.len() / 3).collect(),
             };
             m.work += order.len() + at.len() / 3;
-            for t in order.chunks_exact(3) {
-                if t.iter().any(|i| i * 3 + 2 >= at.len()) {
-                    continue;
+            // For each color that is not given the same would come out again and again.
+            let plain: [f32; 3] = std::array::from_fn(|k| shown(base[k]));
+            let corner = |i: &usize| {
+                let mut c =
+                    Corner { at: moved(&by, [at[i * 3], at[i * 3 + 1], at[i * 3 + 2]], 1.0), ..Default::default() };
+                if let Some((n, _)) = &normal {
+                    c.normal = unit(moved(&by, [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]], 0.0));
                 }
-                let mut c = [Corner::default(); 3];
-                for (c, i) in c.iter_mut().zip(t) {
-                    c.at = moved(&by, [at[i * 3], at[i * 3 + 1], at[i * 3 + 2]], 1.0);
-                    if let Some((n, _)) = &normal {
-                        c.normal = unit(moved(&by, [n[i * 3], n[i * 3 + 1], n[i * 3 + 2]], 0.0));
+                if let Some((u, _)) = &uv {
+                    c.uv = [u.get(i * 2).copied().unwrap_or(0.0), u.get(i * 2 + 1).copied().unwrap_or(0.0)];
+                }
+                let own = |k: usize, v: &[f32], w: usize| shown(base[k] * v.get(i * w + k).copied().unwrap_or(1.0));
+                let [r, g, b] = tint.as_ref().map_or(plain, |(v, w)| std::array::from_fn(|k| own(k, v, *w)));
+                c.color = [r, g, b, 1.0];
+                c
+            };
+            let some = |order: &[usize]| {
+                let mut out = Vec::with_capacity(order.len());
+                for t in order.chunks_exact(3).filter(|t| t.iter().all(|i| i * 3 + 2 < at.len())) {
+                    let mut c = [corner(&t[0]), corner(&t[1]), corner(&t[2])];
+                    if normal.is_none() {
+                        let n = unit(cross(minus(c[1].at, c[0].at), minus(c[2].at, c[0].at)));
+                        c.iter_mut().for_each(|c| c.normal = n);
                     }
-                    if let Some((u, _)) = &uv {
-                        c.uv = [u.get(i * 2).copied().unwrap_or(0.0), u.get(i * 2 + 1).copied().unwrap_or(0.0)];
-                    }
-                    let own = |k: usize| tint.as_ref().and_then(|(v, w)| v.get(i * w + k)).copied().unwrap_or(1.0);
-                    c.color = [shown(base[0] * own(0)), shown(base[1] * own(1)), shown(base[2] * own(2)), 1.0];
+                    out.extend(c);
                 }
-                if normal.is_none() {
-                    let n = unit(cross(minus(c[1].at, c[0].at), minus(c[2].at, c[0].at)));
-                    c.iter_mut().for_each(|c| c.normal = n);
-                }
-                m.corners.extend(c);
+                out
+            };
+            const EACH: usize = 3 << 12;
+            if order.len() <= EACH {
+                m.corners.extend(some(&order));
+            } else {
+                let all = joined(order.par_chunks(EACH).map(some).collect());
+                if m.corners.is_empty() { m.corners = all } else { m.corners.extend(all) }
             }
             m.end_part(picture);
         }
@@ -683,8 +1003,8 @@ mod tests {
     fn a_broken_corner_takes_only_its_triangle() {
         let t = |x: f32| [[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0]];
         let mut m = Model::default();
-        m.flat([t(1.0)[0], [f32::NAN; 3], t(1.0)[2]], GREY);
-        m.flat(t(2.0), GREY);
+        m.corners.extend(flat([t(1.0)[0], [f32::NAN; 3], t(1.0)[2]], GREY));
+        m.corners.extend(flat(t(2.0), GREY));
         m.leave_out_broken();
         assert_eq!(m.corners.len(), 6);
         assert!(m.corners[..3].iter().all(|c| c.at == [1.0, 0.0, 0.0]));
@@ -702,5 +1022,43 @@ mod tests {
         let f = Path::new("C:/a");
         assert!(beside(f, "../x").is_none() && beside(f, "//server/x").is_none() && beside(f, "C:/x").is_none());
         assert!(beside(f, "x/y.png").is_some());
+    }
+
+    /// Long enough to be read in many pieces.
+    #[test]
+    fn many_threads_read_the_same_model() {
+        let (mut obj_, mut body) = (String::new(), String::new());
+        for i in 0..20_000 {
+            let v = format!("{} {}.5 -{}\n", i % 97, i % 31, i % 7);
+            obj_ += &format!("v {v}");
+            body += &v;
+            if i > 2 {
+                // Counted from the start, and backwards from here.
+                obj_ += &if i % 2 == 0 { format!("f {} {} {}\n", i - 2, i, i + 1) } else { "f -4 -2 -1\n".into() };
+            }
+        }
+        let at = |i: i32| [(i % 97) as f32, (i % 31) as f32 + 0.5, -(i % 7) as f32];
+        let m = obj(obj_.as_bytes(), Path::new("C:/a/b.obj")).unwrap();
+        assert_eq!(m.corners.len(), 19_997 * 3);
+        for (t, i) in m.corners.chunks(3).zip(3..) {
+            assert_eq!([t[0].at, t[1].at, t[2].at], [at(i - 3), at(i - 1), at(i)], "{i}");
+        }
+        for i in 0..19_000 {
+            let more = if i % 3 == 0 { format!(" {}", i + 3) } else { String::new() };
+            body += &format!("{} {} {} {}{more}\n", 3 + !more.is_empty() as u8, i, i + 1, i + 2);
+        }
+        let d = format!(
+            "ply\nformat ascii 1.0\nelement vertex 20000\nproperty float x\nproperty float y\nproperty float z\nelement face 19000\nproperty list uchar int vertex_indices\nend_header\n{body}"
+        );
+        let point = |what| Field { what, kind: Number::F32, list: None, small: true };
+        let list = Field { what: For::Faces, kind: Number::I32, list: Some(Number::U8), small: false };
+        let parts = [
+            Element { name: "vertex".into(), many: 20_000, values: (0..3).map(|i| point(For::At(i))).collect() },
+            Element { name: "face".into(), many: 19_000, values: vec![list] },
+        ];
+        let from = || Numbers { d: d.as_bytes(), at: d.len() - body.len(), as_text: true, large_first: false };
+        let (a, b) = (ply_at_once(&from(), &parts).unwrap(), ply_in_turn(from(), &parts).unwrap());
+        assert!(a.corners.len() > 19_000 * 3 && format!("{:?}", a.corners) == format!("{:?}", b.corners));
+        assert_eq!(ply(d.as_bytes()).unwrap().corners.len(), a.corners.len());
     }
 }

@@ -50,7 +50,7 @@ fn unquote(s: &str) -> Vec<u8> {
 }
 
 fn lines(d: Vec<u8>) -> Vec<Line> {
-    let all = String::from_utf8_lossy(&crate::views::text::read_text(d).0).into_owned();
+    let all = crate::views::text::read_words(d);
     let mut joined: Vec<String> = vec![];
     for l in all.split('\n').map(|l| l.trim_end_matches('\r')) {
         // A long line goes on in the next one, which begins with a space.

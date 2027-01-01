@@ -1,6 +1,6 @@
 //! Pages of the web, as they are in books and mails.
 
-use super::xml::{Node, read};
+use super::xml::{Node, read_from};
 use super::*;
 use std::io::{Cursor, Read};
 
@@ -32,7 +32,7 @@ impl Maker<'_> {
 
     fn one(&mut self, k: &Node, style: Style, link: Option<&str>) {
         if k.name.is_empty() {
-            let mut t = String::new();
+            let mut t = String::with_capacity(k.text.len());
             let mut gap = self.runs.0.last().is_none_or(|r| r.text.ends_with([' ', '\n']));
             for c in k.text.chars() {
                 let space = c.is_ascii_whitespace();
@@ -51,7 +51,7 @@ impl Maker<'_> {
         if k.attr("hidden").is_some() || k.attr("style").is_some_and(hides) {
             return;
         }
-        match k.name.as_str() {
+        match &*k.name {
             "b" | "strong" => s.bold = true,
             "i" | "em" | "cite" => s.italic = true,
             "u" | "ins" => s.under = true,
@@ -170,7 +170,7 @@ fn layout_only(t: &Node) -> bool {
 }
 
 pub fn blocks(page: &str, picture: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Block> {
-    let n = read(page, true);
+    let n = read_from(page, true);
     let mut m = Maker { out: vec![], runs: Runs::default(), picture, depth: 0, mark: String::new(), quote: false };
     m.walk(&n, Style::default(), None);
     m.end();
@@ -214,7 +214,8 @@ pub fn open(data: &[u8]) -> Option<Zip<'_>> {
 pub fn part(z: &Zip, name: &str) -> Option<Vec<u8>> {
     let mut z = z.borrow_mut();
     let f = z.by_name(name).ok()?;
-    let mut out = vec![];
+    // What it says about its size is believed only so far.
+    let mut out = Vec::with_capacity(f.size().min(32 << 20) as usize);
     f.take(MOST).read_to_end(&mut out).ok()?;
     Some(out)
 }
@@ -233,16 +234,17 @@ pub fn picture(z: &Zip, name: &str, room: &Room) -> Option<Vec<u8>> {
 }
 
 pub fn text(z: &Zip, name: &str) -> Option<String> {
-    let (t, _) = crate::views::text::read_text(part(z, name)?);
-    Some(String::from_utf8_lossy(&t).into_owned())
+    Some(crate::views::text::read_words(part(z, name)?))
 }
 
 pub fn epub(data: &[u8]) -> Option<Vec<Block>> {
     let z = open(data)?;
-    let start = read(&text(&z, "META-INF/container.xml")?, false);
+    let start = text(&z, "META-INF/container.xml")?;
+    let start = read_from(&start, false);
     let book = start.find("rootfile")?.attr("full-path")?.to_string();
     let base = book.rsplit_once('/').map_or("", |b| b.0).to_string();
-    let book = read(&text(&z, &book)?, false);
+    let book = text(&z, &book)?;
+    let book = read_from(&book, false);
     let mut items = vec![];
     book.all("item", &mut items);
     let mut order = vec![];

@@ -78,7 +78,7 @@ pub fn memory(data: Vec<u8>) -> Option<Pixels> {
 pub fn icon_file(data: Vec<u8>) -> Option<Picture> {
     let (w, h) = says(&data)?;
     room(w as usize, h as usize, 8)?;
-    icon(&data).or_else(|| common(data, "ico"))
+    icon(&data).or_else(|| common(Arc::new(data), "ico"))
 }
 
 /// Asks only the first bytes.
@@ -143,8 +143,16 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
     {
         return Err(Trouble::TooLarge);
     }
-    let facts = facts_of(&data);
-    let turned = facts.1;
+    let data = Arc::new(data);
+    let facts: Box<dyn FnOnce() -> Facts> = if matches!(data.get(..4), Some(b"II*\0" | b"MM\0*")) {
+        // These are read from a copy of the whole file, which takes a while.
+        let d = data.clone();
+        let other = std::thread::spawn(move || facts_of(&d));
+        Box::new(move || other.join().unwrap_or_default())
+    } else {
+        let facts = facts_of(&data);
+        Box::new(move || facts)
+    };
     let mut out = if raw {
         camera(&data, path)
     } else if data.starts_with(b"\xff\xd8") {
@@ -181,12 +189,13 @@ fn bytes(data: Vec<u8>, path: &Path) -> Answer {
         out = out.or_else(|| common(data, &ext)).or_else(|| windows_way(path, false)).or_else(|| players_way(path));
     }
     let mut p = out.ok_or(Trouble::Unknown)?;
+    let (facts, turned) = facts();
     if p.turn.quarter == 4 {
         p.turn = Turn::default();
     } else if p.turn == Turn::default() {
         p.turn = turned.unwrap_or_default();
     }
-    p.facts = facts.0;
+    p.facts = facts;
     Ok(p)
 }
 
@@ -198,6 +207,8 @@ static SCREEN: OnceLock<Option<ColorProfile>> = OnceLock::new();
 thread_local! {
     /// It is read to be written into a file, for any screen.
     static PLAIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Somebody waits for what this thread reads.
+    pub static HURRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The same picture in the colors every program expects.
@@ -234,42 +245,78 @@ fn is_srgb(p: &ColorProfile) -> bool {
 
 /// From red, green, blue, alpha to what the graphics card wants.
 fn finish(w: u32, h: u32, mut data: Vec<u8>, profile: Option<&[u8]>, opaque: bool) -> Picture {
-    let from = profile.and_then(|d| ColorProfile::new_from_slice(d).ok());
-    let screen = SCREEN.get().and_then(|s| s.as_ref()).filter(|_| !PLAIN.get());
-    let from = match from {
-        Some(p) if p.color_space != moxcms::DataColorSpace::Rgb => None,
-        Some(p) if is_srgb(&p) => None,
-        p => p,
-    };
-    if from.is_some() || screen.is_some() {
-        let srgb = ColorProfile::new_srgb();
-        let (a, b) = (from.as_ref().unwrap_or(&srgb), screen.unwrap_or(&srgb));
-        if let Ok(t) = a.create_transform_8bit(Layout::Rgba, b, Layout::Rgba, TransformOptions::default()) {
-            data.par_chunks_mut(w as usize * 4 * 16).for_each(|c| {
-                let copy = c.to_vec();
-                let _ = t.transform(&copy, c);
-            });
-        }
-    }
-    let solid: Vec<bool> = data
-        .par_chunks_mut(1 << 18)
-        .map(|c| {
-            if opaque {
-                c.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
-                return true;
-            }
-            let mut least = 255;
-            for p in c.chunks_exact_mut(4) {
-                let a = p[3] as u32;
-                least = least.min(p[3]);
-                let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
-                let (r, g, b) = (p[0], p[1], p[2]);
-                (p[0], p[1], p[2]) = (m(b), m(g), m(r));
-            }
-            least == 255
+    let paint = Paint::new(profile, opaque);
+    let solid: Vec<bool> = data.par_chunks_mut(w as usize * 4 * LINES).map(|c| paint.over(c)).collect();
+    Picture::new(Pixels { w, h, data }, solid.iter().all(|s| *s))
+}
+
+/// The same, for what becomes red, green, blue, alpha only now: `fill` writes the lines from `y` on.
+/// So nothing has to be in memory twice, and all is done while it is close to the processor.
+fn finish_from(
+    (w, h): (u32, u32),
+    profile: Option<&[u8]>,
+    opaque: bool,
+    fill: impl Fn(usize, &mut [u8]) -> Option<()> + Sync,
+) -> Option<Picture> {
+    let paint = Paint::new(profile, opaque);
+    let mut data = vec![0u8; w as usize * h as usize * 4];
+    let solid: Option<Vec<bool>> = data
+        .par_chunks_mut((w as usize * 4 * LINES).max(1))
+        .enumerate()
+        .map(|(i, c)| {
+            fill(i * LINES, c)?;
+            Some(paint.over(c))
         })
         .collect();
-    Picture::new(Pixels { w, h, data }, solid.iter().all(|s| *s))
+    Some(Picture::new(Pixels { w, h, data }, solid?.iter().all(|s| *s)))
+}
+
+/// So many lines are changed at once.
+const LINES: usize = 16;
+
+struct Paint {
+    change: Option<Arc<dyn moxcms::TransformExecutor<u8> + Send + Sync>>,
+    opaque: bool,
+}
+
+impl Paint {
+    fn new(profile: Option<&[u8]>, opaque: bool) -> Paint {
+        let from = profile.and_then(|d| ColorProfile::new_from_slice(d).ok());
+        let screen = SCREEN.get().and_then(|s| s.as_ref()).filter(|_| !PLAIN.get());
+        let from = match from {
+            Some(p) if p.color_space != moxcms::DataColorSpace::Rgb => None,
+            Some(p) if is_srgb(&p) => None,
+            p => p,
+        };
+        let mut change = None;
+        if from.is_some() || screen.is_some() {
+            let srgb = ColorProfile::new_srgb();
+            let (a, b) = (from.as_ref().unwrap_or(&srgb), screen.unwrap_or(&srgb));
+            change = a.create_transform_8bit(Layout::Rgba, b, Layout::Rgba, TransformOptions::default()).ok();
+        }
+        Paint { change, opaque }
+    }
+
+    /// Says whether nothing in it is see-through.
+    fn over(&self, c: &mut [u8]) -> bool {
+        if let Some(t) = &self.change {
+            let copy = c.to_vec();
+            let _ = t.transform(&copy, c);
+        }
+        if self.opaque {
+            c.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
+            return true;
+        }
+        let mut least = 255;
+        for p in c.chunks_exact_mut(4) {
+            let a = p[3] as u32;
+            least = least.min(p[3]);
+            let m = |c: u8| ((c as u32 * a + 127) / 255) as u8;
+            let (r, g, b) = (p[0], p[1], p[2]);
+            (p[0], p[1], p[2]) = (m(b), m(g), m(r));
+        }
+        least == 255
+    }
 }
 
 // ------------------------------------------------------------ kinds of pictures
@@ -295,12 +342,16 @@ fn jpeg(data: &[u8]) -> Option<Picture> {
         });
     let (w, h) = (about.width as u32, about.height as u32);
     room(w as usize, h as usize, 8)?;
+    // To use all cores takes more work in all. That is only worth it while somebody waits.
+    let large = HURRY.get() && w as usize * h as usize >= 2_000_000;
+    let at_once = |data, options| if large { jpeg::read(data, options) } else { None };
     if plain {
-        d.set_options(options.jpeg_set_out_colorspace(ColorSpace::BGRA));
-        let data = d.decode().ok()?;
+        let options = options.jpeg_set_out_colorspace(ColorSpace::BGRA);
+        d.set_options(options);
+        let data = at_once(data, options).or_else(|| d.decode().ok())?;
         return (data.len() == w as usize * h as usize * 4).then(|| Picture::new(Pixels { w, h, data }, true));
     }
-    let data = d.decode().ok()?;
+    let data = at_once(data, options).or_else(|| d.decode().ok())?;
     (data.len() == w as usize * h as usize * 4).then(|| finish(w, h, data, profile.as_deref(), true))
 }
 
@@ -315,6 +366,18 @@ pub fn quick_look(path: &Path) -> Option<Picture> {
     let turn = exif.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0));
     p.turn = Turn::from_exif(turn.unwrap_or(1));
     Some(p)
+}
+
+/// The part of a JPEG before its points begin.
+fn jpeg_head(data: &[u8]) -> &[u8] {
+    let mut i = 2;
+    while let (Some([0xff, m]), Some([a, b])) = (data.get(i..i + 2), data.get(i + 2..i + 4)) {
+        i += if *m == 0xff { 1 } else { 2 + ((*a as usize) << 8 | *b as usize) };
+        if *m == 0xda {
+            return &data[..i.min(data.len())];
+        }
+    }
+    data
 }
 
 /// How large a picture is, without reading all of it.
@@ -366,20 +429,19 @@ fn jxl(data: &[u8]) -> Option<Picture> {
     let (w, h, c) = (s.width(), s.height(), s.channels() as usize);
     let mut all = vec![0f32; w as usize * h as usize * c];
     s.write_to_buffer(&mut all);
-    let mut out = vec![255u8; w as usize * h as usize * 4];
+    drop(s);
+    drop(frame);
     let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-    out.par_chunks_mut(w as usize * 4).zip(all.par_chunks(w as usize * c)).for_each(|(o, i)| {
-        for (o, i) in o.chunks_exact_mut(4).zip(i.chunks_exact(c)) {
+    let mut p = finish_from((w, h), None, c % 2 == 1, |y, out| {
+        for (o, i) in out.chunks_exact_mut(4).zip(all[y * w as usize * c..].chunks_exact(c)) {
             match c {
                 1 | 2 => o[..3].fill(b(i[0])),
                 _ => (o[0], o[1], o[2]) = (b(i[0]), b(i[1]), b(i[2])),
             }
-            if c == 2 || c == 4 {
-                o[3] = b(i[c - 1]);
-            }
+            o[3] = if c == 2 || c == 4 { b(i[c - 1]) } else { 255 };
         }
-    });
-    let mut p = finish(w, h, out, None, c % 2 == 1);
+        Some(())
+    })?;
     // It has already been turned the right way.
     p.turn = Turn { quarter: 4, mirror: false };
     Some(p)
@@ -391,22 +453,25 @@ fn jpeg2000(data: &[u8]) -> Option<Picture> {
     room(w as usize, h as usize, 24)?;
     let mut with = hayro_jpeg2000::DecoderContext::default();
     let data = image.decode(&mut with).ok()?.data_u8().ok()?;
-    let n = data.len() / (w as usize * h as usize).max(1);
-    let mut out = vec![255u8; w as usize * h as usize * 4];
-    for (o, i) in out.chunks_exact_mut(4).zip(data.chunks_exact(n.max(1))) {
-        match n {
-            1 | 2 => o[..3].fill(i[0]),
-            4 if !alpha => {
-                let k = i[3] as u32;
-                (0..3).for_each(|c| o[c] = ((255 - i[c] as u32) * (255 - k) / 255) as u8);
+    let n = (data.len() / (w as usize * h as usize).max(1)).max(1);
+    finish_from((w, h), None, !alpha, |y, out| {
+        // Lines that are missing at the end stay white.
+        out.fill(255);
+        for (o, i) in out.chunks_exact_mut(4).zip(data.get(y * w as usize * n..).unwrap_or(&[]).chunks_exact(n)) {
+            match n {
+                1 | 2 => o[..3].fill(i[0]),
+                4 if !alpha => {
+                    let k = i[3] as u32;
+                    (0..3).for_each(|c| o[c] = ((255 - i[c] as u32) * (255 - k) / 255) as u8);
+                }
+                _ => o[..3].copy_from_slice(&i[..3]),
             }
-            _ => o[..3].copy_from_slice(&i[..3]),
+            if alpha {
+                o[3] = i[n - 1];
+            }
         }
-        if alpha {
-            o[3] = i[n - 1];
-        }
-    }
-    Some(finish(w, h, out, None, !alpha))
+        Some(())
+    })
 }
 
 fn is_svg(data: &[u8]) -> bool {
@@ -468,7 +533,7 @@ fn icon(data: &[u8]) -> Option<Picture> {
     };
     let (_, _, size, at) = (0..n).filter_map(one).max_by_key(|e| (e.0, e.1))?;
     let inside = data.get(at..at.checked_add(size)?.min(data.len()))?;
-    if inside.starts_with(b"\x89PNG") { common(inside.to_vec(), "png") } else { None }
+    if inside.starts_with(b"\x89PNG") { common(Arc::new(inside.to_vec()), "png") } else { None }
 }
 
 /// Textures that are not compressed: each point has its bits where the file says.
@@ -615,10 +680,10 @@ fn painting(data: &[u8]) -> Option<Picture> {
         .find(|n| z.index_for_name(n).is_some())?;
     let mut out = vec![];
     z.by_name(name).ok()?.take(300 << 20).read_to_end(&mut out).ok()?;
-    common(out, "png")
+    common(Arc::new(out), "png")
 }
 
-fn common(data: Vec<u8>, ext: &str) -> Option<Picture> {
+fn common(data: Arc<Vec<u8>>, ext: &str) -> Option<Picture> {
     use image::ImageFormat as F;
     let format = image::guess_format(&data).ok().or_else(|| F::from_extension(ext))?;
     let moves = match format {
@@ -627,10 +692,10 @@ fn common(data: Vec<u8>, ext: &str) -> Option<Picture> {
         F::WebP => memchr::memmem::find(&data[..data.len().min(64)], b"ANIM").is_some(),
         _ => false,
     };
-    if moves && let Some(p) = moving(Arc::new(data.clone()), format) {
+    if moves && let Some(p) = moving(data.clone(), format) {
         return Some(p);
     }
-    let mut reader = image::ImageReader::with_format(Cursor::new(&data), format);
+    let mut reader = image::ImageReader::with_format(Cursor::new(&**data), format);
     reader.no_limits();
     let mut d = reader.into_decoder().ok()?;
     let profile = d.icc_profile().ok().flatten();
@@ -639,29 +704,94 @@ fn common(data: Vec<u8>, ext: &str) -> Option<Picture> {
     let (w, h) = d.dimensions();
     room(w as usize, h as usize, color.bytes_per_pixel() as usize + if color.bytes_per_pixel() > 4 { 16 } else { 4 })?;
     let bright = matches!(format, F::OpenExr | F::Hdr);
+    let done = |mut p: Picture| {
+        p.turn = turn;
+        Some(p)
+    };
+    let (profile, opaque, line) = (profile.as_deref(), !color.has_alpha(), (w as usize * 4).max(1));
+    if format == F::Bmp
+        && color == image::ColorType::Rgb8
+        && let Some(rows) = parts::Rows::of_bitmap(&data, w as usize, h as usize)
+    {
+        let fill = |y: usize, out: &mut [u8]| {
+            out.chunks_exact_mut(line).enumerate().for_each(|(i, o)| rows.read(y + i, o));
+            Some(())
+        };
+        return done(finish_from((w, h), profile, opaque, fill)?);
+    }
+    if format == F::Png
+        && matches!(color.bytes_per_pixel(), 1..=4)
+        && let Some(out) = png::read(&data)
+    {
+        return done(finish(w, h, out, profile, opaque));
+    }
+    if format == F::Tiff
+        && let Some(strips) = parts::Strips::of(&data, h as usize)
+        && strips.rows < h as usize
+    {
+        // Each bundle is as many lines as are finished at once, or more when the strips are higher.
+        let lines = LINES.next_multiple_of(strips.rows);
+        let mut out = vec![0u8; line * h as usize];
+        let good = out.par_chunks_mut(line * lines).enumerate().all(|(i, out)| {
+            let Some(p) = strips.read(i * lines / strips.rows, lines) else { return false };
+            let right = p.color() == color && p.width() == w && p.height() as usize == out.len() / line;
+            right && to_rgba(&p, 0, out).is_some()
+        });
+        if good {
+            return done(finish(w, h, out, profile, opaque));
+        }
+    }
     let picture = image::DynamicImage::from_decoder(d).ok()?;
-    let (w, h) = (picture.width(), picture.height());
-    let out = if bright { calm(picture.into_rgba32f()) } else { picture.into_rgba8().into_raw() };
-    let mut p = finish(w, h, out, profile.as_deref(), !color.has_alpha());
-    p.turn = turn;
-    Some(p)
+    drop(data);
+    if bright {
+        return done(finish_from((w, h), profile, opaque, |y, out| calm(&picture, y, out))?);
+    }
+    if let image::DynamicImage::ImageRgba8(p) = picture {
+        return done(finish(w, h, p.into_raw(), profile, opaque));
+    }
+    done(finish_from((w, h), profile, opaque, |y, out| to_rgba(&picture, y, out))?)
 }
 
-/// Light that is brighter than a screen can show is brought into what it can.
-fn calm(p: image::Rgba32FImage) -> Vec<u8> {
-    let data = p.into_raw();
-    data.par_chunks(1 << 16)
-        .flat_map_iter(|c| {
-            c.chunks_exact(4).flat_map(|p| {
-                let f = |v: f32| {
-                    let v = (v.max(0.0) * 0.8).min(1e6);
-                    let v = ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0);
-                    ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8
-                };
-                [f(p[0]), f(p[1]), f(p[2]), (p[3].clamp(0.0, 1.0) * 255.0) as u8]
-            })
-        })
-        .collect()
+/// Some lines of a picture as red, green, blue, alpha.
+fn to_rgba(p: &image::DynamicImage, y: usize, out: &mut [u8]) -> Option<()> {
+    use image::DynamicImage as D;
+    let w = p.width() as usize;
+    let from = y * w;
+    let to = out.chunks_exact_mut(4);
+    match p {
+        D::ImageRgb8(p) => to
+            .zip(p.as_raw()[from * 3..].chunks_exact(3))
+            .for_each(|(o, i)| o.copy_from_slice(&[i[0], i[1], i[2], 255])),
+        D::ImageLuma8(p) => to.zip(&p.as_raw()[from..]).for_each(|(o, i)| o.copy_from_slice(&[*i, *i, *i, 255])),
+        D::ImageLumaA8(p) => to
+            .zip(p.as_raw()[from * 2..].chunks_exact(2))
+            .for_each(|(o, i)| o.copy_from_slice(&[i[0], i[0], i[0], i[1]])),
+        D::ImageRgba8(p) => out.copy_from_slice(p.as_raw().get(from * 4..)?.get(..out.len())?),
+        _ => {
+            let part = p.crop_imm(0, y as u32, w as u32, (out.len() / (w * 4).max(1)) as u32);
+            out.copy_from_slice(part.into_rgba8().as_raw().get(..out.len())?);
+        }
+    }
+    Some(())
+}
+
+/// Light that is brighter than a screen can show is brought into what it can. Some lines of it.
+fn calm(p: &image::DynamicImage, y: usize, out: &mut [u8]) -> Option<()> {
+    let (all, n) = match p {
+        image::DynamicImage::ImageRgb32F(p) => (p.as_raw(), 3),
+        image::DynamicImage::ImageRgba32F(p) => (p.as_raw(), 4),
+        _ => return None,
+    };
+    let f = |v: f32| {
+        let v = (v.max(0.0) * 0.8).min(1e6);
+        let v = ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0);
+        ((if v <= 0.0031308 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }) * 255.0 + 0.5) as u8
+    };
+    for (o, i) in out.chunks_exact_mut(4).zip(all[y * p.width() as usize * n..].chunks_exact(n)) {
+        let solid = if n == 4 { (i[3].clamp(0.0, 1.0) * 255.0) as u8 } else { 255 };
+        o.copy_from_slice(&[f(i[0]), f(i[1]), f(i[2]), solid]);
+    }
+    Some(())
 }
 
 type Frames = image::Frames<'static>;
@@ -812,6 +942,8 @@ type Facts = (Vec<(String, String)>, Option<Turn>);
 
 fn facts_of(data: &[u8]) -> Facts {
     use exif::{In, Tag, Value};
+    // Without them it would be looked for in all the points.
+    let data = if data.starts_with(b"\xff\xd8") { jpeg_head(data) } else { data };
     let Ok(e) = exif::Reader::new()
         .continue_on_error(true)
         .read_from_container(&mut Cursor::new(data))

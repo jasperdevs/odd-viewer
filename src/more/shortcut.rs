@@ -161,7 +161,7 @@ pub fn web(d: Vec<u8>) -> Option<Vec<Block>> {
         })
     };
     let to = get("URL").or_else(|| {
-        let n = crate::doc::xml::read(&s, false);
+        let n = crate::doc::xml::read_from(&s, false);
         n.find("string").map(|n| n.words().trim().to_string())
     });
     let to = to.or_else(|| s.strip_prefix("URL").map(|u| u.trim().to_string())).filter(|t| !t.is_empty())?;

@@ -2,7 +2,7 @@
 //! pages in small squares, and the window is never made to wait for it.
 
 use crate::picture::Pixels;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::{CString, c_char, c_int, c_uint, c_ulong, c_void};
 use std::fs::File;
 use std::path::Path;
@@ -356,6 +356,20 @@ impl Doc {
         Place { x: a.0.min(b.0), y: a.1.min(b.1), w: (a.0 - b.0).abs(), h: (a.1 - b.1).abs() }
     }
 
+    /// The letters of a page that is only looked through. The pages that are on the screen stay open.
+    fn letters_once(&mut self, i: usize) -> Vec<char> {
+        let open = self.pages.len();
+        if self.pages.iter().any(|p| p.0 == i) || open == 0 {
+            return self.letters(i);
+        }
+        // It would take the place of the one that was used the longest time ago.
+        let kept = std::mem::take(&mut self.pages);
+        let out = self.letters(i);
+        self.close_page();
+        self.pages = kept;
+        out
+    }
+
     fn letters(&mut self, i: usize) -> Vec<char> {
         let Some((_, t)) = self.page(i).filter(|p| !p.1.is_null()) else { return vec![] };
         unsafe {
@@ -512,10 +526,11 @@ fn fold(c: char) -> char {
     if c.is_whitespace() { ' ' } else { c.to_lowercase().next().unwrap_or(c) }
 }
 
-fn find_in(letters: &[char], what: &[char]) -> Vec<usize> {
-    let low: Vec<char> = letters.iter().map(|c| fold(*c)).collect();
+fn find_in(low: &[char], what: &[char]) -> Vec<usize> {
     let (mut out, mut i) = (vec![], 0);
-    while i + what.len() <= low.len() {
+    let Some(first) = what.first() else { return out };
+    while let Some(n) = low[i..].iter().position(|c| c == first) {
+        i += n;
         if low[i..].starts_with(what) {
             out.push(i);
             i += what.len();
@@ -526,6 +541,9 @@ fn find_in(letters: &[char], what: &[char]) -> Vec<usize> {
     out
 }
 
+/// So many letters are kept to be searched again, in all pages together.
+const MOST_KEPT: usize = 8 << 20;
+
 fn work(mut d: Doc, s: Arc<Shared>) {
     enum Job {
         Tile(Tile),
@@ -535,6 +553,10 @@ fn work(mut d: Doc, s: Arc<Shared>) {
     }
     let mut what: Vec<char> = vec![];
     let mut next = usize::MAX;
+    // Each letter that is typed starts a new search. Taking the pages apart is nearly all of the work, so what was
+    // found in them stays here.
+    let mut read: HashMap<usize, Box<[char]>> = HashMap::new();
+    let mut kept = 0;
     loop {
         let job = {
             let mut a = s.asked.lock().unwrap();
@@ -595,7 +617,18 @@ fn work(mut d: Doc, s: Arc<Shared>) {
                 });
             }
             Job::Find(i) => {
-                let hits = find_in(&d.letters(i), &what);
+                let hits = match read.get(&i) {
+                    Some(low) => find_in(low, &what),
+                    None => {
+                        let low: Box<[char]> = d.letters_once(i).into_iter().map(fold).collect();
+                        let hits = find_in(&low, &what);
+                        if kept + low.len() <= MOST_KEPT {
+                            kept += low.len();
+                            read.insert(i, low);
+                        }
+                        hits
+                    }
+                };
                 let last = i + 1 == d.sizes.len();
                 let mut done = s.done.lock().unwrap();
                 done.looked_at = i + 1;
@@ -643,9 +676,8 @@ impl Pdf {
     pub fn want(&self, mut tiles: Vec<Tile>, words: Vec<usize>) {
         let mut a = self.shared.asked.lock().unwrap();
         // Not again what is being drawn, or is drawn and only waits to be fetched.
-        let doing = a.doing;
         let done = self.shared.done.lock().unwrap();
-        tiles.retain(|t| Some(*t) != doing && !done.tiles.iter().any(|d| d.0 == *t));
+        tiles.retain(|t| Some(*t) != a.doing && !done.tiles.iter().any(|d| d.0 == *t));
         drop(done);
         let some = !tiles.is_empty() || !words.is_empty();
         (a.tiles, a.words) = (tiles, words);
@@ -700,7 +732,8 @@ mod tests {
     #[test]
     fn finding() {
         let c = |s: &str| s.chars().collect::<Vec<_>>();
-        assert_eq!(find_in(&c("The\r\nthe THE"), &c("the")), [0, 5, 9]);
-        assert_eq!(find_in(&c("a"), &c("ab")), Vec::<usize>::new());
+        let low = |s: &str| s.chars().map(fold).collect::<Vec<_>>();
+        assert_eq!(find_in(&low("The\r\nthe THE"), &c("the")), [0, 5, 9]);
+        assert_eq!(find_in(&low("a"), &c("ab")), Vec::<usize>::new());
     }
 }

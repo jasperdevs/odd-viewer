@@ -21,6 +21,8 @@ pub const STOPPED: &str = "Stopped";
 
 /// Up to here a file is read whole and then written at once.
 const SMALL: usize = 1 << 20;
+/// From here on a second thread is worth it.
+const LARGE: u64 = 16 << 20;
 /// To make a file takes about as long as to write this much.
 const EACH: u64 = 40_000;
 
@@ -799,6 +801,11 @@ impl Put<'_> {
         buf.resize(SMALL, 0);
         let half = self.half(j);
         let mut f = File::create(&half).map_err(trouble)?;
+        if !self.any_size && j.size >= LARGE {
+            self.long(j, from, std::mem::take(buf), &mut f)?;
+            self.work.add(EACH);
+            return self.finish(j, f, &half);
+        }
         let mut all = 0;
         loop {
             all += n as u64;
@@ -821,6 +828,52 @@ impl Put<'_> {
         }
         self.work.add(EACH);
         self.finish(j, f, &half)
+    }
+
+    /// Unpacks a long one, while another thread writes what has come out of it so far.
+    fn long(&self, j: &Job, from: &mut dyn Read, first: Vec<u8>, f: &mut File) -> Result<(), String> {
+        let (send, get) = sync_channel::<Vec<u8>>(2);
+        let (back, empty) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let writer = s.spawn(move || -> Result<(), String> {
+                for b in get {
+                    f.write_all(&b).map_err(trouble)?;
+                    let _ = back.send(b);
+                }
+                Ok(())
+            });
+            let (mut now, mut all, mut made) = (first, 0, 1);
+            let read = loop {
+                all += now.len() as u64;
+                // Not more than it says it is.
+                if all > j.size {
+                    break Err(DAMAGED.into());
+                }
+                self.work.add(now.len() as u64);
+                if self.work.stopped() {
+                    break Err(STOPPED.into());
+                }
+                // When nobody takes it any more, the other one says why.
+                if send.send(now).is_err() {
+                    break Ok(());
+                }
+                now = if made < 4 {
+                    made += 1;
+                    vec![0; SMALL]
+                } else {
+                    empty.recv().unwrap_or_default()
+                };
+                now.resize(SMALL, 0);
+                match fill(from, &mut now) {
+                    Ok(0) => break if all == j.size { Ok(()) } else { Err(DAMAGED.into()) },
+                    Ok(n) => now.truncate(n),
+                    Err(e) => break Err(self.bad(j, &e)),
+                }
+            };
+            drop(send);
+            writer.join().unwrap_or(Err(DAMAGED.into()))?;
+            read
+        })
     }
 
     fn whole(&self, j: &Job, data: &[u8]) -> Result<(), String> {
@@ -1102,8 +1155,14 @@ impl Archive {
 
     /// Takes files out into `folder` and says where they are, in the same order. With an error, some may still be there.
     pub fn take(&self, names: &[String], folder: &Path) -> (Vec<PathBuf>, Result<(), String>) {
-        let known: HashMap<&str, &Entry> =
-            self.all.iter().filter(|e| !e.folder).map(|e| (e.name.as_str(), e)).collect();
+        // Most ask for a single one out of many.
+        let asked: HashSet<&str> = names.iter().map(|n| n.as_str()).collect();
+        let known: HashMap<&str, &Entry> = self
+            .all
+            .iter()
+            .filter(|e| !e.folder && asked.contains(e.name.as_str()))
+            .map(|e| (e.name.as_str(), e))
+            .collect();
         let mut out = vec![];
         let mut jobs: HashMap<PathBuf, Job> = HashMap::new();
         for n in names {

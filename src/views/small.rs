@@ -3,11 +3,11 @@
 use crate::archive;
 use crate::files::{self, Ask, Kind};
 use crate::gfx::*;
-use crate::picture::{Pixels, decode};
+use crate::picture::{Pixels, Turn, decode};
 use crate::view::Stage;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 
@@ -37,6 +37,8 @@ struct Inside {
     working: HashSet<PathBuf>,
     done: Vec<(PathBuf, Option<Pixels>)>,
     side: u32,
+    /// Nobody works until something is wanted.
+    begun: bool,
     ended: bool,
 }
 
@@ -44,6 +46,8 @@ struct Reader {
     inside: Mutex<Inside>,
     bell: Condvar,
     from: From,
+    /// One for all of them. Its list can be long, so it is only read when something in it has a picture.
+    archive: OnceLock<Option<crate::unpack::Archive>>,
 }
 
 pub struct Smalls {
@@ -71,6 +75,99 @@ fn less(mut p: Pixels, side: u32, short: bool) -> Pixels {
     p
 }
 
+/// A JPEG is made of squares of 8 points, and a smaller one can be taken out of it right away. That is several times
+/// faster than all of it, and comes to the same size. Nothing when it is of an unusual kind, or needs all of it.
+fn small_jpeg(data: &[u8], side: u32, short: bool) -> Option<Pixels> {
+    use exif::{In, Tag};
+    use std::io::Cursor;
+    use windows::Win32::Graphics::Imaging::*;
+    use windows::Win32::System::Com::*;
+    use windows::core::Interface;
+    thread_local! {
+        static MAKE: Option<IWICImagingFactory> =
+            unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok() };
+    }
+    if !data.starts_with(b"\xff\xd8") || !is_usual(data)? {
+        return None;
+    }
+    let (w, h) = decode::jpeg_size(data)?;
+    let half = |n: u32, by: u32| n.div_ceil(1 << by);
+    let now = |by| if short { half(w, by).min(half(h, by)) } else { half(w, by).max(half(h, by)) };
+    let by = (1..=3).take_while(|by| now(by - 1) >= side * 2).last()?;
+    let (w, h) = (half(w, by), half(h, by));
+    let mut points = vec![0u8; (w as usize).checked_mul(h as usize)?.checked_mul(3).filter(|n| *n < 1 << 28)?];
+    let profile = MAKE.with(|make| unsafe {
+        let make = make.as_ref()?;
+        let s = make.CreateStream().ok()?;
+        s.InitializeFromMemory(data).ok()?;
+        let d = make.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnDemand).ok()?;
+        let frame = d.GetFrame(0).ok()?;
+        let from: IWICBitmapSourceTransform = frame.cast().ok()?;
+        let (mut sw, mut sh, mut format) = (w, h, GUID_WICPixelFormat24bppBGR);
+        from.GetClosestSize(&mut sw, &mut sh).ok()?;
+        from.GetClosestPixelFormat(&mut format).ok()?;
+        if (sw, sh) != (w, h) || format != GUID_WICPixelFormat24bppBGR {
+            return None;
+        }
+        from.CopyPixels(std::ptr::null(), w, h, &format, WICBitmapTransformRotate0, w * 3, &mut points).ok()?;
+        let mut many = 0;
+        let _ = frame.GetColorContexts(&mut [], &mut many);
+        let mut all: Vec<_> = (0..many).map(|_| make.CreateColorContext().ok()).collect();
+        if many > 0 {
+            frame.GetColorContexts(&mut all, &mut many).ok()?;
+        }
+        let mut profile = all.into_iter().flatten().filter_map(|c| {
+            let mut n = 0;
+            let _ = c.GetProfileBytes(&mut [], &mut n);
+            let mut b = vec![0u8; n as usize];
+            (n > 128 && c.GetProfileBytes(&mut b, &mut n).is_ok()).then_some(b)
+        });
+        Some(profile.next_back())
+    })?;
+    points.chunks_exact_mut(3).for_each(|p| p.swap(0, 2));
+    // What its colors mean is found out where that is done for every picture.
+    let mut png = vec![];
+    {
+        use image::ImageEncoder;
+        use image::codecs::png::*;
+        let mut to = PngEncoder::new_with_quality(&mut png, CompressionType::Uncompressed, FilterType::NoFilter);
+        if let Some(p) = profile {
+            to.set_icc_profile(p).ok()?;
+        }
+        to.write_image(&points, w, h, image::ExtendedColorType::Rgb8).ok()?;
+    }
+    let p = decode::memory(png)?;
+    let e = exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(&mut Cursor::new(data))
+        .or_else(|e| e.distill_partial_result(|_| {}));
+    let turn = e.ok().and_then(|e| e.get_field(Tag::Orientation, In::PRIMARY)?.value.get_uint(0)).unwrap_or(1);
+    Some(crate::views::picture::turned(&p, Turn::from_exif(turn)))
+}
+
+/// Three colors, stored as every camera and program does it, and not cut off. Nothing when it is no JPEG at all.
+fn is_usual(data: &[u8]) -> Option<bool> {
+    let mut i = 2;
+    loop {
+        if *data.get(i)? != 0xff {
+            return Some(false);
+        }
+        let kind = *data.get(i + 1)?;
+        let n = u16::from_be_bytes([*data.get(i + 2)?, *data.get(i + 3)?]) as usize;
+        let part = data.get(i + 4..i + 2 + n.max(2))?;
+        match kind {
+            // The usual way, or the one that gets sharper while it comes. Each color counted in 8 bits.
+            0xc0..=0xc2 if part.first() != Some(&8) || part.get(5) != Some(&3) => return Some(false),
+            0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => return Some(false),
+            // Made by Adobe, with colors that are not changed for it.
+            0xee if part.starts_with(b"Adobe") && part.get(11) != Some(&1) => return Some(false),
+            0xda => return Some(memchr::memmem::rfind(&data[i..], b"\xff\xd9").is_some()),
+            _ => {}
+        }
+        i += 2 + n.max(2);
+    }
+}
+
 fn square(p: Pixels, side: u32) -> Pixels {
     let p = less(p, side, true);
     let n = p.w.min(p.h);
@@ -82,6 +179,11 @@ fn read(path: &Path, side: u32, whole: bool, wanted: &dyn Fn() -> bool) -> Optio
     let shell = |ask| files::shell_small(path, (side as i32 * 3 / 2).max(256), ask);
     let kind = files::kind_by_name(path);
     let read = || {
+        if matches!(files::ends_with(path).as_str(), "jpg" | "jpeg" | "jpe" | "jfif")
+            && let Some(p) = std::fs::read(path).ok().and_then(|d| small_jpeg(&d, side, !whole))
+        {
+            return Some(fit(p));
+        }
         let mut p = decode::file(path, wanted).ok()?;
         if let Some(d) = p.drawing.as_ref().filter(|_| whole) {
             let size = d.tree.size();
@@ -157,26 +259,19 @@ impl Reader {
             use windows::Win32::System::Com::*;
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
-        let mut opened = None;
+        let opened = match &self.from {
+            From::Archive(p) => {
+                let a = self.archive.get_or_init(|| crate::unpack::Archive::open(p).ok().filter(|a| a.is_quick()));
+                if a.is_none() {
+                    return;
+                }
+                a.as_ref()
+            }
+            _ => None,
+        };
+        // All of a solid archive comes in one go. Each on its own would begin at the start again.
+        let many = if opened.is_some_and(|a| !a.is_zip()) { 64 } else { 1 };
         loop {
-            // All of a solid archive comes in one go. Each on its own would begin at the start again.
-            let many = match (&self.from, &opened) {
-                (From::Archive(p), None) => {
-                    opened = crate::unpack::Archive::open(p).ok();
-                    match &opened {
-                        Some(a) if a.is_quick() => continue,
-                        _ => return,
-                    }
-                }
-                (From::Archive(_), Some(a)) => {
-                    if a.is_zip() {
-                        1
-                    } else {
-                        64
-                    }
-                }
-                _ => 1,
-            };
             let (paths, side) = {
                 let mut i = self.inside.lock().unwrap();
                 loop {
@@ -205,7 +300,7 @@ impl Reader {
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(from, side, whole, &wanted)));
                 made.unwrap_or(None)
             };
-            let Some(a) = &opened else {
+            let Some(a) = opened else {
                 give(&paths[0], make(&paths[0], !matches!(self.from, From::Gallery)));
                 continue;
             };
@@ -226,13 +321,19 @@ impl Reader {
 
 impl Smalls {
     pub fn new(from: From) -> Smalls {
+        let archive = OnceLock::new();
+        Smalls {
+            of: HashMap::new(),
+            reader: Arc::new(Reader { inside: Default::default(), bell: Condvar::new(), from, archive }),
+        }
+    }
+
+    fn begin(&self) {
         let cores = std::thread::available_parallelism().map_or(4, |n| n.get() / 2).clamp(2, 6);
-        let reader = Arc::new(Reader { inside: Default::default(), bell: Condvar::new(), from });
         for _ in 0..cores {
-            let r = reader.clone();
+            let r = self.reader.clone();
             let _ = std::thread::Builder::new().name("small".into()).stack_size(8 << 20).spawn(move || r.work());
         }
-        Smalls { of: HashMap::new(), reader }
     }
 
     /// Those that have come since the last time.
@@ -252,12 +353,21 @@ impl Smalls {
 
     /// These are needed, the first ones first.
     pub fn want(&mut self, all: impl Iterator<Item = PathBuf>, side: f32) {
-        let want: Vec<PathBuf> = all.filter(|p| !self.of.contains_key(p)).collect();
+        let mut want: Vec<PathBuf> = all.filter(|p| !self.of.contains_key(p)).collect();
         let mut i = self.reader.inside.lock().unwrap();
+        // One that is ready and only waits to be fetched is not made a second time.
+        want.retain(|p| !i.working.contains(p) && !i.done.iter().any(|d| d.0 == *p));
         i.side = side.round() as u32;
+        let some = !want.is_empty();
         i.wanted = want;
+        let first = some && !i.begun;
+        i.begun |= some;
         drop(i);
-        self.reader.bell.notify_all();
+        if first {
+            self.begin();
+        } else if some {
+            self.reader.bell.notify_all();
+        }
     }
 
     pub fn get(&self, p: &Path) -> Option<&Small> {
@@ -309,6 +419,31 @@ mod tests {
             let film = time(&|| crate::preview::first(&p, 0.0, |_| ()).is_some());
             let shell = time(&|| files::shell_small(&p, 256, Ask::Picture).is_some());
             println!("{:?}: ready {ready}, own {own}, film {film}, shell {shell}", e.file_name());
+        }
+    }
+
+    /// The quick way for a JPEG looks the same as making all of it smaller.
+    #[test]
+    fn a_small_jpeg_is_the_whole_one_made_smaller() {
+        unsafe {
+            use windows::Win32::System::Com::*;
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        }
+        for (w, h) in [(1600, 1200), (1203, 1999), (4001, 300)] {
+            for short in [true, false] {
+                let d = crate::picture::jpeg::tests::soft(w, h);
+                let all = less(decode::memory(d.clone()).unwrap(), 128, short);
+                let Some(quick) = small_jpeg(&d, 128, short) else {
+                    assert!(short && h == 300, "{w} {h}");
+                    continue;
+                };
+                let quick = less(quick, 128, short);
+                assert_eq!((quick.w, quick.h), (all.w, all.h));
+                let off = quick.data.iter().zip(&all.data).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>();
+                assert!(off < quick.data.len() as u64 * 4, "{w} {h}: {}", off as f32 / quick.data.len() as f32);
+                // What is cut off or no photo is left to the others.
+                assert!(small_jpeg(&d[..d.len() / 2], 128, short).is_none());
+            }
         }
     }
 }

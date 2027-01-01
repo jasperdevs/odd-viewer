@@ -304,7 +304,7 @@ pub fn declared(d: Vec<u8>) -> String {
     {
         return e.decode_without_bom_handling(&d).0.into_owned();
     }
-    String::from_utf8_lossy(&crate::views::text::read_text(d).0).into_owned()
+    crate::views::text::read_words(d)
 }
 
 // ------------------------------------------------------------ days and times

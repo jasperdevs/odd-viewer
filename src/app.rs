@@ -403,9 +403,6 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
             ..Default::default()
         };
         RegisterClassExW(&class);
-        let Over(g) = card.join().map_err(|_| Error::from(E_FAIL))??;
-        let g = Rc::new(g);
-        crate::testing::step("graphics", started);
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP
                 | WS_EX_ACCEPTFILES
@@ -437,6 +434,10 @@ pub fn run(paths: Vec<PathBuf>, test: Option<PathBuf>, settings: bool, peek: boo
         let glass = window::dress(hwnd, t.dark, s.yes("glass") && !t.contrast);
         let (w, h) = window::client(hwnd);
         crate::testing::step("window dressed", started);
+        // Only now, because Windows makes the window while the other thread gets ready to draw.
+        let Over(g) = card.join().map_err(|_| Error::from(E_FAIL))??;
+        let g = Rc::new(g);
+        crate::testing::step("graphics", started);
         let surface = Surface::new(&g, hwnd, w, h, true)?;
         crate::testing::step("surface", started);
         let mut ui = Ui::new();

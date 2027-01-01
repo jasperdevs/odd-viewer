@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::table::{Far, Sheet};
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -22,6 +23,18 @@ struct Base {
     letters: u32,
     kept: Mutex<VecDeque<(u32, Arc<Vec<u8>>)>>,
 }
+
+/// A part of the file that was read together.
+#[derive(Default)]
+struct Near {
+    at: u64,
+    data: Vec<u8>,
+    last: u32,
+    /// So many pages came one after the other.
+    run: u32,
+}
+
+const AHEAD: usize = 256 << 10;
 
 /// Rows that follow each other: in which page, from which cell on, and which number the first has.
 struct Stretch {
@@ -84,23 +97,49 @@ impl Base {
     }
 
     fn read(&self, n: u32) -> Option<Arc<Vec<u8>>> {
-        let mut kept = self.kept.lock().ok()?;
-        if let Some(i) = kept.iter().position(|k| k.0 == n) {
-            let k = kept.remove(i)?;
-            kept.push_front(k.clone());
-            return Some(k.1);
+        let find = |kept: &mut VecDeque<(u32, Arc<Vec<u8>>)>| {
+            let i = kept.iter().position(|k| k.0 == n)?;
+            if i > 0 {
+                let k = kept.remove(i)?;
+                kept.push_front(k);
+            }
+            Some(kept[0].1.clone())
+        };
+        if let Some(d) = find(&mut *self.kept.lock().ok()?) {
+            return Some(d);
         }
+        // Nobody else has to wait while it is read.
         let (s, at) = self.place(n)?;
         let d = Arc::new(s.get(at, self.page)?);
+        let mut kept = self.kept.lock().ok()?;
+        if let Some(d) = find(&mut kept) {
+            return Some(d);
+        }
         kept.push_front((n, d.clone()));
         kept.truncate(64);
         Some(d)
     }
 
     /// The first bytes of a page: its kind, how many cells it has, and the last page below it.
-    fn head(&self, n: u32) -> Option<(u8, u32, u32)> {
+    /// Most pages lie in a row, so what follows is read with it.
+    fn head(&self, n: u32, near: &mut Near) -> Option<(u8, u32, u32)> {
         let (s, at) = self.place(n)?;
-        let h = s.get(at + if n == 1 { 100 } else { 0 }, 12)?;
+        let at = at + if n == 1 { 100 } else { 0 };
+        near.run = if near.last.checked_add(1) == Some(n) { near.run + 1 } else { 0 };
+        near.last = n;
+        let here = |near: &Near| -> Option<[u8; 12]> {
+            cut(&near.data, usize::try_from(at.checked_sub(near.at)?).ok()?, 12)?.try_into().ok()
+        };
+        let main = std::ptr::eq(s, &self.from) && matches!(s, Source::File(..));
+        let mut h = if main { here(near) } else { None };
+        if h.is_none() && main && near.run > 3 {
+            (near.at, near.data) = (at, s.some(at, AHEAD));
+            h = here(near);
+        }
+        let h = match h {
+            Some(h) => h.to_vec(),
+            None => s.get(at, 12)?,
+        };
         Some((h[0], be16(&h, 3)? as u32, be32(&h, 8)?))
     }
 
@@ -116,6 +155,7 @@ impl Base {
         let (mut out, mut many, mut pages) = (vec![], 0usize, 0);
         // A page, or one row between two pages.
         let mut open = vec![(root, None::<u32>, 0u8)];
+        let mut near = Near::default();
         while let Some((page, cell, deep)) = open.pop() {
             if let Some(cell) = cell {
                 out.push(Stretch { page, cell, first: many });
@@ -126,7 +166,7 @@ impl Base {
             if pages > MOST_PAGES || deep > 30 {
                 return (out, many, false);
             }
-            let Some((kind, n, last)) = self.head(page) else { continue };
+            let Some((kind, n, last)) = self.head(page, &mut near) else { continue };
             let n = n.min(self.page as u32 / 2);
             match kind {
                 10 | 13 if n > 0 => {
@@ -153,6 +193,11 @@ impl Base {
 
     /// The number of a row and what is in it.
     fn row(&self, page: u32, i: u32) -> Option<(i64, Vec<Cell>)> {
+        self.part_of_row(page, i, None)
+    }
+
+    /// With `only`, all cells but this one are left empty.
+    fn part_of_row(&self, page: u32, i: u32, only: Option<usize>) -> Option<(i64, Vec<Cell>)> {
         let d = self.read(page)?;
         let kind = d[if page == 1 { 100 } else { 0 }];
         let mut at = self.cell(&d, page, i)?;
@@ -170,8 +215,9 @@ impl Base {
             let k = least + (whole - least) % (u - 4);
             if k <= most { k } else { least }
         };
-        let mut data = cut(&d, at, here)?.to_vec();
+        let mut data = Cow::Borrowed(cut(&d, at, here)?);
         if whole > here {
+            let data = data.to_mut();
             let mut next = be32(&d, at + here)?;
             while next != 0 && data.len() < whole.min(MOST_BYTES) {
                 let p = self.read(next)?;
@@ -179,10 +225,10 @@ impl Base {
                 next = be32(&p, 0)?;
             }
         }
-        Some((id, self.cells(&data)))
+        Some((id, self.cells(&data, only)))
     }
 
-    fn cells(&self, d: &[u8]) -> Vec<Cell> {
+    fn cells(&self, d: &[u8], only: Option<usize>) -> Vec<Cell> {
         let mut out = vec![];
         let mut at = 0;
         let Some(end) = varint(d, &mut at).and_then(|n| usize::try_from(n).ok()) else { return out };
@@ -198,6 +244,10 @@ impl Base {
             };
             let part = d.get(body.min(d.len())..body.saturating_add(n).min(d.len())).unwrap_or_default();
             body = body.saturating_add(n);
+            if only.is_some_and(|o| o != out.len()) {
+                out.push(Cell::default());
+                continue;
+            }
             out.push(match kind {
                 0 | 10 | 11 => (String::new(), false),
                 1..=6 => {
@@ -268,6 +318,21 @@ impl Rows {
         self.parts.get_or_init(|| self.base.walk(self.root))
     }
 
+    /// What the last row says when there are more than were counted.
+    fn more(&self) -> String {
+        format!("There are more rows. These are the first {}.", crate::files::number_words(self.parts().1 as u64))
+    }
+
+    /// The number of a row and its cells in the order they are stored in. `i` begins at one.
+    fn stored(&self, i: usize, only: Option<usize>) -> (i64, Vec<Cell>) {
+        let parts = &self.parts().0;
+        let row = parts.partition_point(|p| p.first < i).checked_sub(1).and_then(|n| {
+            let p = &parts[n];
+            self.base.part_of_row(p.page, p.cell + (i - 1 - p.first) as u32, only)
+        });
+        row.unwrap_or_default()
+    }
+
     fn cells(&self, i: usize) -> Arc<Vec<Cell>> {
         if i == 0 {
             return Arc::new(self.names.iter().map(|n| (n.clone(), false)).collect());
@@ -275,19 +340,12 @@ impl Rows {
         if let Some(r) = self.kept.lock().unwrap().get(&i) {
             return r.clone();
         }
-        let (parts, many, _) = self.parts();
-        if i > *many {
-            let words =
-                format!("There are more rows. These are the first {}.", crate::files::number_words(*many as u64));
-            return Arc::new(vec![(words, false)]);
+        if i > self.parts().1 {
+            return Arc::new(vec![(self.more(), false)]);
         }
-        let row = parts.partition_point(|p| p.first < i).checked_sub(1).and_then(|n| {
-            let p = &parts[n];
-            self.base.row(p.page, p.cell + (i - 1 - p.first) as u32)
-        });
-        let (id, stored) = row.unwrap_or_default();
+        let (id, mut stored) = self.stored(i, None);
         let cells = self.from.iter().map(|f| match f {
-            Some(f) => stored.get(*f).cloned().unwrap_or_default(),
+            Some(f) => stored.get_mut(*f).map(std::mem::take).unwrap_or_default(),
             None => (id.to_string(), true),
         });
         let r = Arc::new(cells.collect::<Vec<_>>());
@@ -317,6 +375,33 @@ impl Far for Rows {
 
     fn is_number(&self, i: usize, c: usize) -> bool {
         self.cells(i).get(c).is_some_and(|c| c.1)
+    }
+
+    fn cell(&self, i: usize, c: usize) -> String {
+        if i == 0 || i > self.parts().1 {
+            return self.row(i).into_iter().nth(c).unwrap_or_default();
+        }
+        match self.from.get(c) {
+            Some(Some(f)) => self.stored(i, Some(*f)).1.into_iter().nth(*f).unwrap_or_default().0,
+            Some(None) => self.stored(i, Some(usize::MAX)).0.to_string(),
+            None => String::new(),
+        }
+    }
+
+    fn once(&self, i: usize) -> Vec<String> {
+        if i == 0 || i > self.parts().1 {
+            return self.row(i);
+        }
+        let (id, mut stored) = self.stored(i, None);
+        let cell = |f: &Option<usize>| match f {
+            Some(f) => stored.get_mut(*f).map(|c| std::mem::take(&mut c.0)).unwrap_or_default(),
+            None => id.to_string(),
+        };
+        self.from.iter().map(cell).collect()
+    }
+
+    fn apart(&self) -> bool {
+        true
     }
 }
 
@@ -461,7 +546,7 @@ fn sheets(base: Arc<Base>) -> Result<Vec<(String, Sheet)>, String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::super::tests::abuse;
     use super::*;
 
@@ -470,6 +555,11 @@ mod tests {
     fn all(d: Vec<u8>, late: Option<Vec<u8>>) -> Result<Vec<(String, Sheet)>, String> {
         let b = Base::new(Source::Memory(d), late.map(Source::Memory)).ok_or("no base")?;
         sheets(Arc::new(b))
+    }
+
+    /// A table with words of all kinds.
+    pub fn sample() -> Sheet {
+        all(SAMPLE.to_vec(), None).unwrap().swap_remove(0).1
     }
 
     #[test]

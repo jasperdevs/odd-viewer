@@ -13,8 +13,8 @@ use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 
 const GAP: f64 = 12.0;
-/// As many squares as are kept. Each needs one megabyte.
-const KEPT: usize = 160;
+/// As many squares as are kept, or three times what a large window shows. Each needs one megabyte.
+const KEPT: usize = 64;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Fit {
@@ -413,7 +413,7 @@ impl PdfView {
         want.extend(later);
         want.dedup();
         pdf.want(want, read);
-        if self.tiles.len() > KEPT.max(used.len() + 40) {
+        if self.tiles.len() > KEPT.max(used.len() * 3) {
             let mut ages: Vec<u64> = self.tiles.values().map(|t| t.1).collect();
             ages.sort_unstable();
             let old = ages[ages.len() / 4];

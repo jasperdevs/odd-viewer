@@ -357,9 +357,14 @@ impl PictureView {
                 unsafe { dc.DrawBitmap(&bitmap, Some(&to), 1.0, how, Some(&from), None) };
             }
         }
-        if self.tiles.len() > 48 {
-            let now = self.turn_no;
-            self.tiles.retain(|_, t| t.1 + 1 >= now);
+        // The card keeps what was seen last, up to about what fills a large screen several times.
+        let size = |b: &ID2D1Bitmap1| unsafe { b.GetPixelSize() };
+        let mut all: u64 = self.tiles.values().map(|t| size(&t.0)).map(|s| s.width as u64 * s.height as u64 * 4).sum();
+        while all > 256 << 20 {
+            let oldest = self.tiles.iter().filter(|(_, t)| t.1 < self.turn_no).min_by_key(|(_, t)| t.1);
+            let Some(key) = oldest.map(|(k, _)| *k) else { break };
+            let Some((b, _)) = self.tiles.remove(&key) else { break };
+            all -= size(&b).width as u64 * size(&b).height as u64 * 4;
         }
     }
 

@@ -123,7 +123,7 @@ pub fn language(name: &str) -> Option<Language> {
     })
 }
 
-const NORMAL: u8 = 0;
+pub const NORMAL: u8 = 0;
 const BLOCK: u8 = 1;
 const TRIPLE: u8 = 2;
 const TRIPLE_SINGLE: u8 = 3;
@@ -137,8 +137,49 @@ fn find(b: &[u8], from: usize, what: &str) -> Option<usize> {
 }
 
 impl Language {
+    /// Everything that can begin something that goes over several lines.
+    pub fn openers(&self) -> Vec<&'static str> {
+        if matches!(self.way, Way::Diff | Way::Marks) {
+            return vec![];
+        }
+        let mut all: Vec<_> = self.block.map(|b| b.0).into_iter().collect();
+        if self.way == Way::Tags {
+            all.push("<");
+        }
+        if self.triple {
+            all.extend(["\"\"\"", "'''"]);
+        }
+        if self.quotes.contains('`') {
+            all.push("`");
+        }
+        all
+    }
+
+    /// What has to come before such a thing ends. Nothing when each line has to be read for it.
+    pub fn end_of(&self, state: u8) -> Option<&'static str> {
+        (state != NORMAL && state != TAG).then(|| self.long(state).0)
+    }
+
+    fn long(&self, state: u8) -> (&'static str, Class) {
+        match state {
+            BLOCK => (self.block.map_or("*/", |b| b.1), Class::Comment),
+            TRIPLE => ("\"\"\"", Class::String),
+            TRIPLE_SINGLE => ("'''", Class::String),
+            _ => ("`", Class::String),
+        }
+    }
+
     /// Reads one line. The number says in what the line before ended, such as a long comment.
     pub fn read(&self, b: &[u8], state: u8, out: &mut Parts) -> u8 {
+        self.go::<true>(b, state, out)
+    }
+
+    /// Only in what it ends. The words of the language are not looked up, which takes longest.
+    pub fn state_after(&self, b: &[u8], state: u8, out: &mut Parts) -> u8 {
+        self.go::<false>(b, state, out)
+    }
+
+    fn go<const WORDS: bool>(&self, b: &[u8], state: u8, out: &mut Parts) -> u8 {
         match self.way {
             Way::Diff => {
                 let c = match b.first() {
@@ -164,15 +205,9 @@ impl Language {
         }
         let mut i = 0;
         let mut state = state;
-        let long = |state: u8| match state {
-            BLOCK => (self.block.map_or("*/", |b| b.1), Class::Comment),
-            TRIPLE => ("\"\"\"", Class::String),
-            TRIPLE_SINGLE => ("'''", Class::String),
-            _ => ("`", Class::String),
-        };
         while i < b.len() {
             if state != NORMAL && state != TAG {
-                let (end, class) = long(state);
+                let (end, class) = self.long(state);
                 match find(b, i, end) {
                     Some(e) => {
                         out.push((i, e + end.len(), class));
@@ -293,6 +328,10 @@ impl Language {
                         c.is_ascii_alphanumeric() || **c == b'_' || **c >= 128 || (dash && (**c == b'-' || **c == b'.'))
                     })
                     .count();
+                if !WORDS {
+                    i += n;
+                    continue;
+                }
                 let w = &rest[..n];
                 let known = self
                     .words

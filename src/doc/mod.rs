@@ -83,7 +83,7 @@ pub fn read(path: &std::path::Path) -> Result<Vec<Block>, String> {
     if data.starts_with(b"\xd0\xcf\x11\xe0") {
         return Err("It has a password, or it was made with a very old Office. Open it in Office to see it.".into());
     }
-    let text = |d: Vec<u8>| String::from_utf8_lossy(&crate::views::text::read_text(d).0).into_owned();
+    let text = crate::views::text::read_words;
     let made = match ends_with(path).as_str() {
         "docx" | "docm" | "dotx" | "dotm" => office::docx(&data),
         "pptx" | "pptm" | "ppsx" | "ppsm" | "potx" | "potm" => office::pptx(&data),

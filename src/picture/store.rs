@@ -3,7 +3,7 @@
 use super::{Picture, decode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::SystemTime;
 
 pub enum State {
@@ -33,8 +33,16 @@ pub struct Store {
     done: Box<dyn Fn(&Path) + Send + Sync>,
 }
 
-/// How much memory pictures may keep that you don't look at.
-const ROOM: usize = 1 << 30;
+/// How much memory pictures may keep that you don't look at. Less where there is not much.
+fn room() -> usize {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    static ROOM: OnceLock<usize> = OnceLock::new();
+    *ROOM.get_or_init(|| {
+        let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+        let known = unsafe { GlobalMemoryStatusEx(&mut m) }.is_ok();
+        if known { (m.ullTotalPhys / 16).min(512 << 20) as usize } else { 256 << 20 }
+    })
+}
 
 pub fn changed(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
@@ -81,22 +89,25 @@ impl Store {
 
     fn work(&self) {
         loop {
-            let (path, first) = {
+            let path = {
                 let mut i = self.inside.lock().unwrap();
                 loop {
                     if i.ended {
                         return;
                     }
                     let next = i.wanted.iter().position(|p| !i.kept.contains_key(p) && !i.working.contains(p));
-                    if let Some(n) = next {
+                    // The others wait until the one you look at is there, so that it has all cores to itself. Then two
+                    // at a time, because to read one can take twice the memory that it needs afterwards.
+                    let free = i.wanted.first().is_some_and(|p| i.kept.contains_key(p)) && i.working.len() < 2;
+                    if let Some(n) = next.filter(|n| *n == 0 || free) {
                         let p = i.wanted[n].clone();
                         i.working.push(p.clone());
-                        break (p, n == 0);
+                        decode::HURRY.set(n == 0);
+                        break p;
                     }
                     i = self.bell.wait(i).unwrap();
                 }
             };
-            let _ = first;
             let when = changed(&path);
             let wanted = || self.inside.lock().unwrap().wanted.contains(&path);
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| decode::file(&path, &wanted)));
@@ -115,6 +126,7 @@ impl Store {
                     i.kept.insert(path.clone(), Kept { state, changed: when, used });
                 }
                 i.tidy();
+                self.bell.notify_all();
             }
             (self.done)(&path);
         }
@@ -127,7 +139,7 @@ impl Inside {
         loop {
             let all: usize = self.kept.values().map(size).sum();
             // A moving picture that nobody looks at would hold its thread for nothing.
-            if all <= ROOM && self.kept.len() <= 16 {
+            if all <= room() && self.kept.len() <= 16 {
                 return;
             }
             let oldest = self.kept.iter().filter(|(p, _)| !self.wanted.contains(p)).min_by_key(|(_, k)| k.used);

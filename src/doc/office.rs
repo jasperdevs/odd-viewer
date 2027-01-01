@@ -1,7 +1,7 @@
 //! Word, PowerPoint, and the files of LibreOffice: what is written in them, with their pictures and tables.
 
 use super::web::{open, picture, text, tidy};
-use super::xml::{Node, read};
+use super::xml::{Node, read_from};
 use super::*;
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ fn links(z: &web::Zip, of: &str) -> Links {
     let (folder, name) = of.rsplit_once('/').unwrap_or(("", of));
     let Some(s) = text(z, &format!("{folder}/_rels/{name}.rels")) else { return Links::new() };
     let mut all = vec![];
-    let n = read(&s, false);
+    let n = read_from(&s, false);
     n.all("Relationship", &mut all);
     all.iter()
         .filter_map(|r| {
@@ -49,7 +49,7 @@ fn on(n: &Node, name: &str) -> bool {
 impl Word<'_> {
     fn runs(&mut self, n: &Node, runs: &mut Runs, link: Option<&str>) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "r" => {
                     let mut s = Style::default();
                     if let Some(p) = k.kid("rPr") {
@@ -65,7 +65,7 @@ impl Word<'_> {
                         };
                     }
                     for t in &k.kids {
-                        match t.name.as_str() {
+                        match &*t.name {
                             "t" => runs.add(&t.words(), s, link),
                             "tab" => runs.add("\t", s, link),
                             "br" | "cr" => runs.add("\n", s, link),
@@ -149,7 +149,7 @@ impl Word<'_> {
 
     fn body(&mut self, n: &Node) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "p" => {
                     let mut runs = Runs::default();
                     self.runs(k, &mut runs, None);
@@ -192,10 +192,11 @@ fn joined(blocks: impl Iterator<Item = Block>) -> Vec<Run> {
 pub fn docx(data: &[u8]) -> Option<Vec<Block>> {
     let z = open(data)?;
     let main = "word/document.xml";
-    let doc = read(&text(&z, main)?, false);
+    let doc = text(&z, main)?;
+    let doc = read_from(&doc, false);
     let mut headings = HashMap::new();
     if let Some(s) = text(&z, "word/styles.xml") {
-        let s = read(&s, false);
+        let s = read_from(&s, false);
         let mut all = vec![];
         s.all("style", &mut all);
         for s in all {
@@ -212,7 +213,7 @@ pub fn docx(data: &[u8]) -> Option<Vec<Block>> {
     }
     let mut numbers = HashMap::new();
     if let Some(s) = text(&z, "word/numbering.xml") {
-        let s = read(&s, false);
+        let s = read_from(&s, false);
         let (mut forms, mut lists) = (vec![], vec![]);
         s.all("abstractNum", &mut forms);
         s.all("num", &mut lists);
@@ -242,7 +243,8 @@ pub fn docx(data: &[u8]) -> Option<Vec<Block>> {
 pub fn pptx(data: &[u8]) -> Option<Vec<Block>> {
     let z = open(data)?;
     let main = "ppt/presentation.xml";
-    let show = read(&text(&z, main)?, false);
+    let show = text(&z, main)?;
+    let show = read_from(&show, false);
     let to = links(&z, main);
     let mut ids = vec![];
     show.all("sldId", &mut ids);
@@ -250,9 +252,9 @@ pub fn pptx(data: &[u8]) -> Option<Vec<Block>> {
     let room = Room::default();
     for (i, id) in ids.iter().enumerate() {
         // Two attributes are called id. The one with letters leads to the file.
-        let Some(name) = id.attrs.iter().filter(|a| a.0 == "id").find_map(|a| to.get(&a.1)) else { continue };
+        let Some(name) = id.attrs.iter().filter(|a| a.0 == "id").find_map(|a| to.get(&*a.1)) else { continue };
         let Some(s) = text(&z, name) else { continue };
-        let (slide, to) = (read(&s, false), links(&z, name));
+        let (slide, to) = (read_from(&s, false), links(&z, name));
         if i > 0 {
             out.push(Block::Line);
         }
@@ -275,7 +277,7 @@ struct Slide<'a> {
 impl Slide<'_> {
     fn shapes(&mut self, n: &Node) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "sp" => {
                     let kind = k.find("ph").and_then(|p| p.attr("type")).unwrap_or("");
                     if matches!(kind, "sldNum" | "dt" | "ftr") {
@@ -316,7 +318,7 @@ impl Slide<'_> {
         for p in b.kids.iter().filter(|p| p.name == "p") {
             let mut runs = Runs::default();
             for r in &p.kids {
-                match r.name.as_str() {
+                match &*r.name {
                     "r" | "fld" => {
                         let props = r.kid("rPr");
                         let is = |n: &str| props.and_then(|p| p.attr(n)).is_some_and(|v| v == "1" || v == "true");
@@ -358,7 +360,7 @@ struct Open<'a> {
 impl Open<'_> {
     fn runs(&mut self, n: &Node, runs: &mut Runs, s: Style, link: Option<&str>) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "" => runs.add(&k.text, s, link),
                 "span" => {
                     let s = k.attr("style-name").and_then(|n| self.styles.get(n)).copied().unwrap_or(s);
@@ -405,7 +407,7 @@ impl Open<'_> {
 
     fn body(&mut self, n: &Node, depth: u8) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "h" | "p" => {
                     let mut runs = Runs::default();
                     let at = self.out.len();
@@ -444,7 +446,8 @@ impl Open<'_> {
 
 pub fn open_document(data: &[u8]) -> Option<Vec<Block>> {
     let z = open(data)?;
-    let doc = read(&text(&z, "content.xml")?, false);
+    let doc = text(&z, "content.xml")?;
+    let doc = read_from(&doc, false);
     let mut all = vec![];
     doc.all("style", &mut all);
     let styles = all

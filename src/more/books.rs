@@ -1,7 +1,7 @@
 //! Books: FictionBook, and those for a Kindle that nobody locked.
 
 use super::*;
-use crate::doc::xml::{Node, read};
+use crate::doc::xml::{Node, read_from};
 use crate::doc::{Runs, markdown::unbase64, web};
 use std::collections::HashMap;
 
@@ -16,7 +16,8 @@ pub fn fiction(d: Vec<u8>) -> Option<Vec<Block>> {
     } else {
         d
     };
-    let all = read(&declared(d), false);
+    let all = declared(d);
+    let all = read_from(&all, false);
     let book = all.kid("FictionBook")?;
     let pictures: HashMap<&str, &Node> =
         book.kids.iter().filter(|k| k.name == "binary").filter_map(|k| Some((k.attr("id")?, k))).collect();
@@ -57,7 +58,7 @@ pub fn fiction(d: Vec<u8>) -> Option<Vec<Block>> {
 }
 
 struct Fiction<'a> {
-    pictures: HashMap<&'a str, &'a Node>,
+    pictures: HashMap<&'a str, &'a Node<'a>>,
     out: Vec<Block>,
     runs: Runs,
     /// How many bytes all pictures have. A book can show the same one again and again.
@@ -67,7 +68,7 @@ struct Fiction<'a> {
 impl Fiction<'_> {
     fn blocks(&mut self, n: &Node, level: u8) {
         for k in &n.kids {
-            match k.name.as_str() {
+            match &*k.name {
                 "section" => self.blocks(k, (level + 1).min(4)),
                 "title" => {
                     let lines: Vec<String> = k
@@ -140,7 +141,7 @@ impl Fiction<'_> {
     fn words(&mut self, n: &Node, style: Style, link: Option<&str>) {
         for k in &n.kids {
             let mut s = style;
-            match k.name.as_str() {
+            match &*k.name {
                 "" => {
                     self.runs.add(&k.text.replace(['\r', '\n'], " "), style, link);
                     continue;
