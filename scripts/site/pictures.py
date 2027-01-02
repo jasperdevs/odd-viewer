@@ -128,7 +128,8 @@ class Film:
         return sum(times)
 
 
-NEXT = (0.388, 0.948)  # The button for the next picture. The middle of the bar is the middle of the window.
+NEXT = (0.967, 0.522)  # The arrow for the next picture, at the right side.
+EYE = (0.58, 0.293)  # What is looked at closely.
 
 
 def film(id, back):
@@ -136,7 +137,7 @@ def film(id, back):
         made = Film(id, back, (0.6, 0.7)).show("photo-1", 0.9).move(NEXT).press()
         made.show("photo-2", 0.9).press().show("photo-3", 0.9).press().show("photo-4").move((0.62, 0.7), 0.5).keep(1.6)
     elif id == "zoom":
-        made = Film(id, back, (0.5, 0.53)).show("photo-4", 1.0).show("zoom-1").keep(1.4).show("photo-4", 0.4)
+        made = Film(id, back, EYE).show("photo-4", 1.0).show("zoom-1").keep(1.4).show("photo-4", 0.4)
     elif id == "pdf":
         made = Film(id, back).show("pdf-1", 1.4).show("pdf-2").keep(2.4)
     elif id == "settings":
@@ -183,7 +184,10 @@ def main():
             return Image.open(io.BytesIO(taken)).convert("RGB")
 
         back = draw(WIDTH, HEIGHT)
-        times = {id: film(id, back) for id in FILMS}
+        # What there is no new picture for stays as it is.
+        times = json.loads(DATA.read_text(encoding="utf-8")) if DATA.exists() else {}
+        new = [id for id in FILMS if any(SHOTS.glob(f"{dict(photos='photo', settings='settings').get(id, id)}*.png"))]
+        times |= {id: film(id, back) for id in new}
         DATA.write_text(json.dumps(times, indent=2) + "\n", encoding="utf-8", newline="\n")
 
         # A photo in front, a PDF and a video behind it.
@@ -195,7 +199,8 @@ def main():
 
         # The windows for the app at work at the top of the website.
         for i, one in enumerate(("photo-1", "photo-2", "video-1", "pdf-2", "code"), 1):
-            shot(one, 1880).convert("RGB").save(OUT / f"demo-{i}.webp", quality=88, method=6)
+            if (SHOTS / f"{one}.png").exists():
+                shot(one, 1880).convert("RGB").save(OUT / f"demo-{i}.webp", quality=88, method=6)
 
         app = data("image/png", png(shot("photo-1", 1880)))
 
